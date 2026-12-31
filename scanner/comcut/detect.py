@@ -484,9 +484,10 @@ def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray, spots: np.n
     A logo that is off for ten seconds is nearly as telling as one that is off for forty: stations
     hide it for whole scenes after a break or during credits, not second by second. A logo that is
     on speaks for the show, except in a station's own promos, and those have an advert's length.
+    A stretch with the logo on most of the time is no advert, whatever its length.
     """
     odd = np.abs(length[..., None] - spots).min(-1) > 0.8
-    return 3.0 * (1 - np.exp(-off / 8)) + LONG_OFF * off - 0.25 * on - np.where(odd & (on >= 4), 3.0, 0)
+    return 3.0 * (1 - np.exp(-off / 8)) + LONG_OFF * off - 0.25 * on - np.where((odd | (on > 0.5 * length)) & (on >= 4), 3.0, 0)
 
 
 def _voice_score(own: np.ndarray, other: np.ndarray, trust: float) -> np.ndarray:

@@ -47,6 +47,12 @@ def test_logo_returning_late_does_not_cost_any_show():
     assert close(breaks(detect(tape.features())), [(300, 420)])
 
 
+def test_a_break_does_not_run_on_once_the_logo_is_back():
+    # The first scene ends in black after exactly ten seconds, for seven of which the logo was on.
+    tape = Tape().show(300).ads(30, 30, 30, 30).show(3, logo=False, fade=False).show(7).show(400)
+    assert close(breaks(detect(tape.features())), [(300, 420)])
+
+
 def test_picture_shape_alone_can_carry_a_break():
     tape = Tape(logo=False).show(300, pillar=16).ads(30, 30, 15, 45, fade=True).show(600, pillar=16)
     assert close(breaks(detect(tape.features())), [(300, 420)])
