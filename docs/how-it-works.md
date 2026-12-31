@@ -44,6 +44,8 @@ searches all of them exactly, using dynamic programming. A break is modelled as 
 - A missing logo counts for a break, but for each advert only once. Stations also hide the logo for
   whole scenes after a break or during credits.
 - A strong black-and-silent moment in the middle of what should be one advert counts against it.
+- A signal that is common around it counts for less. In a quiet studio the sound drops out at nearly
+  every cut, and some of those cuts are exactly thirty seconds apart by chance.
 - Every break has a fixed cost, so weak hints alone never create one.
 
 From the first answer Com-Cut learns the look of this show: its colours, loudness, pace and picture

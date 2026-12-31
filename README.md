@@ -90,12 +90,39 @@ about half a second off. An existing file is never overwritten.
 
 ## Accuracy
 
-Being measured. The numbers follow in the next commit.
+Measured against breaks marked by eye, in seconds. "Skipped" is programme that would have been skipped
+by mistake, "missed" is adverts left in. [Comskip](https://github.com/erikkaashoek/Comskip) ran on the
+same files for comparison.
+
+| Recording | Adverts | Com-Cut skipped / missed | Comskip skipped / missed |
+|---|---|---|---|
+| **Not used during development** | | | |
+| Drama, SD, 21 min | 474 | 0.2 / 0.1 | 1.9 / 2.0 |
+| Court show, HD, station without a logo, last 15 min | 217 | 18 / 0 | 0 / 172 |
+| **Used to tune Com-Cut** | | | |
+| The same court show, first 10 min | 301 | 21 / 0 | 25 / 83 |
+| 1960s drama, SD, 33 min, with a loss of signal | 636 | 4.6 / 0.2 | 6.2 / 297 |
+| Another episode, 34 min | 664 | 5.2 / 0.1 | 0.2 / 140 |
+| Sitcom, HD, 27 min | 378 | 2.4 / 3.8 | 1.9 / 184 |
+| Crime drama, HD, 27 min | 558 | 55 / 0 | 58 / 33 |
+
+Read this with care:
+
+- It is a small test: six recordings, just under three hours. Only the first two rows say something
+  about recordings Com-Cut has not met before.
+- Comskip ran with one general settings file. Tuned per channel it would do better. It also knows nothing
+  about padding, and in the two 1960s episodes the neighbouring programmes count as adverts.
+- The 55 seconds are the first scene of the next programme, during which the station hid its logo. With
+  the padding known, the same spot came out right (0.2 seconds).
+- On the court show, one break ran 15 seconds into the programme, and the capture's first 21 seconds
+  were taken for part of a break. Stations without a logo are the hardest case. "Ask To Skip" is the
+  safer choice there.
 
 ## Limits
 
 - Only tested on over-the-air recordings from the United States.
 - Adverts without a logo change, black frames or silence around them can be missed.
+- Without a station logo, a break can end some seconds too late.
 - Closed captions are not used yet.
 - When a station hides its logo during the first scene of a programme, that scene can be taken for part
   of the break. Setting the padding correctly prevents most of this.
