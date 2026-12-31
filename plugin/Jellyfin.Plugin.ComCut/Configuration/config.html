@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<body>
+<div id="ComCutPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+  <div data-role="content">
+    <div class="content-primary">
+      <h1>Com-Cut</h1>
+      <form id="ComCutForm">
+        <div class="inputContainer">
+          <label class="inputLabel inputLabelUnfocused" for="ComCutUrl">Scanner address</label>
+          <input id="ComCutUrl" type="url" is="emby-input" required>
+          <div class="fieldDescription">Where the Com-Cut scanner runs, as seen from the Jellyfin server.</div>
+        </div>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+      </form>
+      <p>Each viewer decides what happens at a commercial break: Settings, Playback, Media Segment Actions, Commercial.</p>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var id = '5b0f3a4e-8c55-4f0a-9f5e-0c7a1d2b6e93';
+      var page = document.querySelector('#ComCutPage');
+      page.addEventListener('pageshow', function () {
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(id).then(function (config) {
+          page.querySelector('#ComCutUrl').value = config.ScannerUrl;
+          Dashboard.hideLoadingMsg();
+        });
+      });
+      page.querySelector('#ComCutForm').addEventListener('submit', function (event) {
+        event.preventDefault();
+        Dashboard.showLoadingMsg();
+        ApiClient.getPluginConfiguration(id).then(function (config) {
+          config.ScannerUrl = page.querySelector('#ComCutUrl').value.trim();
+          return ApiClient.updatePluginConfiguration(id, config);
+        }).then(Dashboard.processPluginConfigurationUpdateResult);
+      });
+    })();
+  </script>
+</div>
+</body>
+</html>

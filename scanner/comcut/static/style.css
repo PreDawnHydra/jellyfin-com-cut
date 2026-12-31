@@ -1,0 +1,58 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f4; --panel: #fff; --ink: #1c2422; --soft: #5d6965; --line: #d9dedb;
+  --show: #3d7a68; --ad: #c96f14; --doubt: #8a8f8d; --edge: #7b6aa8; --focus: #1f6feb;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #141817; --panel: #1d2321; --ink: #e6ebe9; --soft: #9aa7a2; --line: #333c39;
+          --show: #4f9a84; --ad: #e08a35; --doubt: #7d8582; --edge: #9a8acb; --focus: #6ea8ff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
+#status { margin: 0; color: var(--soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: calc(100vh - 53px); }
+#list { border-right: 1px solid var(--line); padding: 12px 8px; }
+#list h3 { margin: 14px 10px 4px; font-size: 13px; color: var(--soft); font-weight: 600; }
+#list h3:first-child { margin-top: 0; }
+#list button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 6px; color: inherit; }
+#list button:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+#list button[aria-current=true] { background: color-mix(in srgb, var(--show) 22%, transparent); }
+#list small { display: block; color: var(--soft); }
+main { padding: 20px; min-width: 0; }
+button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--show); border-color: var(--show); color: #fff; }
+@media (prefers-color-scheme: dark) { button.main { color: #0d1412; } }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.soft, .empty { color: var(--soft); }
+.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: start; }
+.top p { margin: 4px 0 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.timeline { margin: 20px 0 6px; }
+.timeline svg { display: block; width: 100%; height: 92px; touch-action: manipulation; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--soft); margin-bottom: 18px; }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.break { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+.break.off { opacity: .75; border-style: dashed; }
+.break .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; }
+.break .head strong { font-variant-numeric: tabular-nums; }
+.why { margin: 4px 0 12px; font-size: 13.5px; color: var(--soft); }
+.edges { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+.edge { min-width: 0; }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.shots figure { margin: 0; }
+.shots img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 4px; display: block; }
+.shots figcaption { font-size: 12.5px; color: var(--soft); margin-top: 2px; }
+.nudge { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; align-items: center; }
+.nudge button { padding: 2px 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.nudge b { font-variant-numeric: tabular-nums; margin-right: 6px; }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 6px; max-width: 90vw; }
+@media (max-width: 760px) {
+  #layout { grid-template-columns: minmax(0, 1fr); }
+  #list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; overflow: auto; }
+  main { padding: 16px; }
+}

@@ -1,0 +1,121 @@
+"""Command line: `comcut serve`, `comcut scan FILE`, `comcut cut FILE -o COPY`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+from . import __version__
+from .detect import Settings, detect
+
+
+def _number(name: str, default: float) -> float:
+    raw = os.environ.get(name, "")
+    try:
+        return float(raw) if raw.strip() else default
+    except ValueError:
+        sys.exit(f"{name} must be a number, not {raw!r}")
+
+
+def _settings() -> Settings:
+    return Settings(
+        pre_padding=_number("COMCUT_PRE_PADDING", 0),
+        post_padding=_number("COMCUT_POST_PADDING", 0),
+        mark_padding=os.environ.get("COMCUT_MARK_PADDING", "1").strip().lower() not in {"0", "no", "false", "off"},
+        min_confidence=_number("COMCUT_MIN_CONFIDENCE", 0.6),
+    )
+
+
+def _clock(t: float) -> str:
+    return f"{int(t // 3600)}:{int(t // 60 % 60):02}:{t % 60:05.2f}"
+
+
+def serve(args) -> None:
+    from .library import Library
+    from .service import Service
+    from .web import make_server
+
+    try:
+        os.nice(15)  # never compete with Jellyfin for the processor
+    except OSError:
+        pass
+    library = Library(args.data, _settings())
+    service = Service(library, args.recordings, int(_number("COMCUT_THREADS", 2)), _number("COMCUT_SETTLE", 120))
+    server = make_server((args.host, args.port), library, service)
+    service.start()
+
+    def stop(*_):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    logging.getLogger("comcut").info("Com-Cut %s is watching %s, review page on port %d", __version__, args.recordings, args.port)
+    server.serve_forever()
+    service.stop()
+
+
+def _analyse(path: Path):
+    from . import features
+
+    f = features.extract(path)
+    return f, detect(f, _settings().for_recording(path.stat().st_mtime, f.duration))
+
+
+def scan(args) -> None:
+    for path in args.files:
+        f, result = _analyse(path)
+        if args.json:
+            from .library import as_dict
+
+            print(json.dumps({"file": str(path), "duration": f.duration, "breaks": [as_dict(b) for b in result.breaks]}))
+            continue
+        print(f"{path.name}  ({_clock(f.duration)})")
+        for b in result.breaks:
+            label = {"before": "previous programme", "after": "next programme"}.get(b.kind, "commercials")
+            print(f"  {_clock(b.start)} - {_clock(b.end)}  {b.end - b.start:6.1f} s  {b.confidence:4.0%}  {label}: {', '.join(b.reasons)}")
+
+
+def cut(args) -> None:
+    from .export import cut as write
+    from .library import as_dict
+
+    _, result = _analyse(args.file)
+    breaks = [as_dict(b) for b in result.breaks if b.confidence >= _settings().min_confidence]
+    kept = write(args.file, args.output, breaks)
+    print(f"Wrote {args.output}: {_clock(sum(b - a for a, b in kept))} of show, {len(breaks)} parts left out")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="comcut", description="Find commercials in TV recordings.")
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(required=True)
+    p = sub.add_parser("serve", help="watch a folder, with the review page and the Jellyfin API")
+    p.add_argument("--recordings", type=Path, default=Path(os.environ.get("COMCUT_RECORDINGS", "/recordings")))
+    p.add_argument("--data", type=Path, default=Path(os.environ.get("COMCUT_DATA", "/data")))
+    p.add_argument("--host", default=os.environ.get("COMCUT_HOST", "0.0.0.0"))
+    p.add_argument("--port", type=int, default=int(_number("COMCUT_PORT", 8099)))
+    p.set_defaults(run=serve)
+    p = sub.add_parser("scan", help="show the breaks in one or more files")
+    p.add_argument("files", type=Path, nargs="+")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(run=scan)
+    p = sub.add_parser("cut", help="write a copy without the commercials")
+    p.add_argument("file", type=Path)
+    p.add_argument("-o", "--output", type=Path, required=True)
+    p.set_defaults(run=cut)
+    args = parser.parse_args()
+    logging.basicConfig(level=os.environ.get("COMCUT_LOG", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        args.run(args)
+    except (FileExistsError, FileNotFoundError, ValueError, RuntimeError) as exc:
+        sys.exit(f"comcut: {exc}")
+
+
+if __name__ == "__main__":
+    main()

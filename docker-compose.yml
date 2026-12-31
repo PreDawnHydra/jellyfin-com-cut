@@ -1,0 +1,20 @@
+services:
+  comcut:
+    build: ./scanner
+    image: com-cut:0.1.0
+    container_name: comcut
+    restart: unless-stopped
+    # Whoever may read the recordings and write ./data. Run `id` to see yours.
+    user: "1000:1000"
+    ports:
+      - "8099:8099"
+    environment:
+      TZ: Etc/UTC
+      # The padding set in Jellyfin: Dashboard, Live TV, Recording. In seconds.
+      COMCUT_PRE_PADDING: 60
+      COMCUT_POST_PADDING: 180
+    volumes:
+      - /path/to/recordings:/recordings:ro   # read-only: Com-Cut cannot change a recording
+      - ./data:/data
+    cpus: 2
+    mem_limit: 1g

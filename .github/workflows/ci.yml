@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t com-cut:test scanner
+      - name: Tests, with the ffmpeg and Python of the image
+        run: >
+          docker run --rm --user 0 --entrypoint sh -v "$PWD/scanner/tests:/app/tests:ro" com-cut:test
+          -c "pip install -q pytest && python -m pytest -q -p no:cacheprovider tests"
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish plugin/Jellyfin.Plugin.ComCut -c Release -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: com-cut-plugin
+          path: dist/Jellyfin.Plugin.ComCut.dll

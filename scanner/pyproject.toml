@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "comcut"
+dynamic = ["version"]
+description = "Finds commercials in TV recordings without touching them"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-or-later" }
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+comcut = "comcut.__main__:main"
+
+[tool.setuptools]
+packages = ["comcut"]
+
+[tool.setuptools.package-data]
+comcut = ["static/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "comcut.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
