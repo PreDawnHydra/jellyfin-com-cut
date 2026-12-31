@@ -130,6 +130,16 @@ def test_a_change_is_noticed_after_three_recordings(change, kind):
     assert [n["kind"] for n in found] == [kind] and found[0]["recordings"] == [1, 2, 3]
 
 
+def test_a_change_that_someone_checked_is_settled():
+    rows = [facts(n, 0.05) for n in range(3)] + [facts(n) for n in range(10, 30)]
+    assert kinds(rows) == ["fewer"]
+    rows[1].corrected = True
+    assert kinds(rows) == []
+    rows = [facts(n, 0.0) for n in range(3)] + [facts(n) for n in range(10, 30)]
+    rows[0].corrected = True  # and the two others are not brought up one by one either
+    assert kinds(rows) == []
+
+
 def test_channels_are_compared_with_themselves():
     public = [facts(n, 0.0, "400.1") for n in range(0, 20)]
     others = [facts(n, 0.3, "100.1") for n in range(20, 40)]

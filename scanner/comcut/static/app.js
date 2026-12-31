@@ -85,15 +85,31 @@ async function refresh() {
   }
 }
 
+// A notice that was put away stays away for a month in this browser.
+const month = 30 * 86400e3;
+function putAway() {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem("notices")) || {}).filter(([, t]) => Date.now() - t < month));
+  } catch {
+    return {};
+  }
+}
+
 let noticed = "";
-function drawNotices(notices) {
+function drawNotices(all) {
+  const away = putAway();
+  const notices = all.filter((n) => !(n.key in away));
   if (JSON.stringify(notices) === noticed) return;
   noticed = JSON.stringify(notices);
   $("notices").hidden = !notices.length;
   $("notices").replaceChildren(...notices.map((n) => {
     const known = n.recordings.find((id) => listing.some((r) => r.id === id));
     return el("li", { class: n.kind === "lengths" ? "good" : "" }, el("span", {}, n.text),
-      known && el("button", { type: "button", onclick: () => pick(known) }, "Check"));
+      known && el("button", { type: "button", onclick: () => pick(known) }, "Check"),
+      el("button", { type: "button", onclick: () => {
+        try { localStorage.setItem("notices", JSON.stringify({ ...putAway(), [n.key]: Date.now() })); } catch { return toast("This browser does not allow storing that."); }
+        drawNotices(all);
+      } }, "Got it"));
   }));
 }
 
