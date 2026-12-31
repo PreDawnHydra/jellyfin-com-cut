@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +40,7 @@ class Probe:
     height: int
     fps: float
     has_audio: bool
+    pid: int | None = None  # the picture's number in a transport stream
 
 
 @dataclass
@@ -53,7 +54,7 @@ class Clock:
 def probe(path: str | os.PathLike) -> Probe:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries",
-         "format=duration,start_time:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+         "format=format_name,duration,start_time:stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
          "-of", "json", "-i", str(path)],
         capture_output=True, text=True, timeout=120, check=False,
     ).stdout
@@ -83,6 +84,7 @@ def probe(path: str | os.PathLike) -> Probe:
         height=int(video["height"]),
         fps=fps,
         has_audio=any(s.get("codec_type") == "audio" for s in info.get("streams", [])),
+        pid=int(video["id"], 0) if fmt.get("format_name") == "mpegts" and video.get("id") else None,
     )
 
 
@@ -333,7 +335,8 @@ def _decode_span(path, info: Probe, span, on_video, on_logo, on_audio, threads):
         if r.error:
             raise r.error
     if not video_pts.times:
-        return None
+        # Newer broadcasts can carry sound that ffmpeg has no decoder for. The picture alone still helps.
+        return _decode_span(path, replace(info, has_audio=False), span, on_video, on_logo, on_audio, threads) if info.has_audio else None
     return np.array(video_pts.times), np.array(logo_pts.times), *sound
 
 

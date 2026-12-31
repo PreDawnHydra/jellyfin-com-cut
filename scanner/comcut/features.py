@@ -6,17 +6,19 @@ library teaches the detector something new, old recordings are judged again from
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
 
-from . import fingerprint, media
+from . import captions, fingerprint, media
 from .logo import Corners
 
-VERSION = 2
+VERSION = 3
 LEVEL_RATE = 100  # audio level measurements per second
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -38,6 +40,8 @@ class Features:
     logo_quality: float
     logo_template: np.ndarray
     gaps: np.ndarray  # stretches without reception, (n, 2) seconds
+    captions: np.ndarray  # style of the caption text arriving in each second, see captions.py (-1: unknown)
+    restyled: np.ndarray  # the moments at which the caption style changes
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp.npz")
@@ -178,6 +182,11 @@ def extract(path, threads: int = 0, known_logo: np.ndarray | None = None) -> Fea
 
     logo_clock = np.interp(lpts, vpts[:n][np.isfinite(clock.time)], clock.time[np.isfinite(clock.time)],
                            left=np.nan, right=np.nan) if len(lpts) else lpts
+    try:
+        styles, restyled = captions.read(path, info, seconds, limit)
+    except (ValueError, IndexError, OSError) as exc:  # a welcome extra, not worth failing for
+        log.warning("Captions of %s could not be read: %s", Path(path).name, exc)
+        styles, restyled = np.full(seconds, captions.UNKNOWN, np.int8), np.zeros(0)
     score, quality, template = corners.finish(logo_clock, seconds, known_logo)
     return Features(
         version=VERSION, rate=rate, duration=duration, valid=valid,
@@ -185,5 +194,5 @@ def extract(path, threads: int = 0, known_logo: np.ndarray | None = None) -> Fea
         colour=table[:, 2].astype(np.float16), tint=np.round(table[:, 8:10]).astype(np.uint8), change=change.astype(np.float16),
         box=table[:, 4:8].astype(np.uint8), level=level.astype(np.float16), channels=channels,
         prints=prints, logo_score=score.astype(np.float16), logo_quality=quality, logo_template=template,
-        gaps=np.array(gaps, np.float64).reshape(-1, 2),
+        gaps=np.array(gaps, np.float64).reshape(-1, 2), captions=styles, restyled=restyled,
     )

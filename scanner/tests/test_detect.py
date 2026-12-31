@@ -66,6 +66,58 @@ def test_a_studio_that_goes_quiet_at_every_cut():
     assert close(breaks(detect(f)), [(400, 520)])
 
 
+def hush(f):
+    """Take away every black frame and every silence."""
+    dark = f.bright < 40
+    f.bright[dark], f.luma[dark] = 190, 95
+    f.level[f.level < -50] = -25
+    return f
+
+
+def test_captions_alone_can_carry_a_break():
+    f = hush(Tape(logo=False, captions=True).show(400).ads(30, 30, 15, 45).show(400).ads(30, 60, 30).show(300).features())
+    assert close(breaks(detect(f)), [(400, 520), (920, 1040)], 1.5)
+
+
+def test_captions_in_another_style_give_an_advert_away():
+    tape = Tape(logo=False, captions=True).show(400).ads(30, 30, captions=2).ads(15, 45, captions=3).show(500)
+    assert close(breaks(detect(tape.features())), [(400, 520)])
+
+
+def test_a_captioned_advert_is_still_an_advert():
+    tape = Tape(captions=True).show(400).ads(30, 90, 30, captions=1).show(500)
+    assert close(breaks(detect(tape.features())), [(400, 550)])
+
+
+def test_captions_that_pause_in_a_quiet_scene_are_not_a_break():
+    tape = Tape(captions=True).show(300).show(40, captions=0).show(400).ads(30, 30, 30).show(300)
+    assert close(breaks(detect(tape.features())), [(740, 830)])
+
+
+def test_a_scene_does_not_become_an_advert_by_looking_like_itself():
+    # One long stretch in another setting, without any other sign. It may not be its own witness.
+    tape = Tape(logo=False).show(400).ads(30, 30, 30).show(200).show(500, tint=(140, 118), colour=20).show(300)
+    assert close(breaks(detect(tape.features())), [(400, 490)])
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_luck_is_not_proof(seed):
+    # Junctions everywhere and nothing else: some are bound to be exactly thirty seconds apart.
+    rng = np.random.default_rng(seed)
+    tape = Tape(seed, logo=False)
+    for length in rng.uniform(3, 14, 150):
+        tape.show(length)
+    found = [b for b in detect(tape.features()).breaks if b.confidence >= 0.6]
+    assert sum(b.end - b.start for b in found) == 0
+
+
+@pytest.mark.parametrize("lengths", [(27, 13, 33, 24), (6, 6, 6, 6, 6, 6, 6), (38, 52, 17, 26)])
+def test_adverts_of_unusual_lengths(lengths):
+    tape = Tape().show(400).ads(*lengths).show(400).ads(*lengths).show(300)
+    total = sum(lengths)
+    assert close(breaks(detect(tape.features())), [(400, 400 + total), (800 + total, 800 + 2 * total)])
+
+
 def test_one_very_long_advert():
     tape = Tape().show(500).ads(182, shot=9).show(500)
     assert close(breaks(detect(tape.features())), [(500, 682)])
@@ -157,7 +209,7 @@ def test_padding_comes_from_the_clock():
 
 def test_four_noisy_hours_stay_quick():
     tape = Tape(logo=False)
-    for n in range(24):
+    for _part in range(24):
         for _ in range(24):
             tape.show(20.7)
         tape.ads(30, 30, 30, 30)

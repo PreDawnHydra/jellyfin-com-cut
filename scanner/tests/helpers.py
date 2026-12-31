@@ -12,9 +12,10 @@ RATE = 30000 / 1001
 class Tape:
     """A made-up recording, described as a list of scenes."""
 
-    def __init__(self, seed: int = 1, logo: bool = True):
+    def __init__(self, seed: int = 1, logo: bool = True, captions: bool = False):
         self.rng = np.random.default_rng(seed)
         self.logo = logo
+        self.captions = captions
         self.parts: list[tuple[str, float, dict]] = []
 
     def add(self, kind: str, seconds: float, **look) -> "Tape":
@@ -43,6 +44,9 @@ class Tape:
         level = np.zeros(m)
         channels = np.full(s, 2, np.int16)
         logo = np.full(s, np.nan)
+        captions = np.full(s, 0 if self.captions else -1, np.int8)
+        restyled = []
+        style = 0
         at = 0.0
         for kind, seconds, look in self.parts:
             a, b = int(at * RATE), int((at + seconds) * RATE)
@@ -55,6 +59,12 @@ class Tape:
             if self.logo:
                 on = look.get("logo", not ad)
                 logo[int(round(at)) : int(round(at + seconds))] = (0.95 if on else 0.05) + rng.normal(0, 0.02, int(round(at + seconds)) - int(round(at)))
+            new = look.get("captions", 0 if ad else 1) if self.captions else 0
+            if new:
+                captions[int(at) + 1 : int(at + seconds) : 2] = new
+                if style and new != style:
+                    restyled.append(at + 1.2)
+                style = new
             pace = look.get("shot", 2.5 if ad else 6.0)
             for t in np.arange(at + pace, at + seconds - 0.5, pace):
                 change[int(t * RATE)] = 40
@@ -77,8 +87,9 @@ class Tape:
             colour=np.clip(colour, 0, 255).astype(np.uint8), change=np.clip(change, 0, 255).astype(np.uint8),
             tint=tint, box=box, level=level.astype(np.float16), channels=channels.astype(np.int8),
             prints=rng.integers(1, 2**32, int(total * 31.25), dtype=np.uint32),
-            logo_score=logo.astype(np.float16), logo_quality=1.0 if self.logo else 0.0,
+            logo_score=logo.astype(np.float16), logo_quality=1.0 if np.nanmin(logo, initial=1) < 0.5 else 0.0,  # one that never leaves tells nothing
             logo_template=np.zeros(0, np.float16), gaps=np.array(gaps, np.float64).reshape(-1, 2),
+            captions=captions, restyled=np.array(restyled),
         )
 
 
