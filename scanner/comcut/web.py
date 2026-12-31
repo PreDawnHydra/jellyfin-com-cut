@@ -8,7 +8,6 @@ import re
 import subprocess
 import threading
 from collections import OrderedDict
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -200,7 +199,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.json({
                 "version": __version__, "revision": library.revision(), "folder_ok": service.folder_ok,
                 "waiting": sum(r["status"] == "waiting" for r in rows), "current": now,
-                "min_confidence": library.settings.min_confidence,
+                "min_confidence": library.settings.min_confidence, "notices": library.notices(),
             })
 
         def listing(self, *, query):

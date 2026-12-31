@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import features
+from . import features, stream
 from .library import VIDEO_TYPES, Library
 from .media import MediaError
 
@@ -24,6 +24,7 @@ class Service(threading.Thread):
         self.folder_ok = True
         self.wake = threading.Event()
         self.second_look: set[int] = set()  # recordings to judge again after someone's correction
+        self.told: set[str] = set()  # notices that are in the log already
         self.stopping = False
 
     def scan(self) -> None:
@@ -76,7 +77,7 @@ class Service(threading.Thread):
             try:
                 f = features.Features.load(store)
             except (OSError, ValueError, KeyError):
-                f = features.extract(path, self.threads, self.library.known_logo(row["path"]))
+                f = features.extract(path, self.threads, self.library.known_logo(row["path"], stream.station(path)))
                 f.save(store)
             shared = self.library.index_repeats(rid, f.prints)
             self.library.judge(rid, f)
@@ -84,6 +85,7 @@ class Service(threading.Thread):
             log.info("Found %d breaks, %.0f s in all, in %s (took %.0f s)", len(breaks),
                      sum(b["end"] - b["start"] for b in breaks), row["path"], time.time() - started)
             self.reconsider(shared)
+            self.report()
         except MediaError as exc:
             log.warning("%s", exc)
             self.library.fail(rid, str(exc))
@@ -92,6 +94,13 @@ class Service(threading.Thread):
             self.library.fail(rid, f"{type(exc).__name__}: {exc}")
         finally:
             self.current = None
+
+    def report(self) -> None:
+        """Put new notices in the log as well, for those who look there."""
+        now = {n["text"] for n in self.library.notices()}
+        for text in sorted(now - self.told):
+            log.warning("%s", text)
+        self.told = now
 
     def reconsider(self, shared: set[int]) -> None:
         """Judge recordings again that share audio with a new one: it may settle old doubts."""

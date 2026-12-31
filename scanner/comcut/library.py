@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 import numpy as np
 
-from . import fingerprint
-from .detect import ALGORITHM, Break, Repeat, Settings, detect
+from . import fingerprint, health
+from .captions import NOTHING
+from .detect import ALGORITHM, SPOTS, Break, Repeat, Settings, detect
 from .features import Features
 
 VIDEO_TYPES = {".ts", ".m2ts", ".mts", ".mkv", ".mp4", ".mpg", ".mpeg"}
@@ -31,7 +34,9 @@ CREATE TABLE IF NOT EXISTS recordings (
     revision INTEGER NOT NULL DEFAULT 0,
     automatic TEXT,                   -- breaks found, JSON
     corrected TEXT,                   -- breaks set by a person, JSON; always wins
-    extra TEXT                        -- profile and curve for the review page, JSON
+    extra TEXT,                       -- profile and curve for the review page, JSON
+    station TEXT,                     -- the channel, see stream.py
+    facts TEXT                        -- what health.py wants to know, JSON
 );
 CREATE INDEX IF NOT EXISTS by_revision ON recordings (revision);
 CREATE TABLE IF NOT EXISTS repeats (  -- the same audio in two recordings
@@ -41,7 +46,12 @@ CREATE TABLE IF NOT EXISTS repeats (  -- the same audio in two recordings
 CREATE INDEX IF NOT EXISTS repeats_a ON repeats (a);
 CREATE INDEX IF NOT EXISTS repeats_b ON repeats (b);
 CREATE TABLE IF NOT EXISTS identity (id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS exams (    -- how each version did on recordings that a person corrected
+    recording INTEGER NOT NULL, algorithm INTEGER NOT NULL, skipped REAL NOT NULL, missed REAL NOT NULL,
+    PRIMARY KEY (recording, algorithm)
+);
 """
+_ADDED = {"station": "TEXT", "facts": "TEXT"}  # columns that older databases lack
 
 
 def series_of(path: str) -> str:
@@ -65,6 +75,11 @@ class Library:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_SCHEMA)
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(recordings)")}
+        for name, kind in _ADDED.items():
+            if name not in have:
+                self.db.execute(f"ALTER TABLE recordings ADD COLUMN {name} {kind}")
+        self._lengths: tuple[int, list[float]] = (-1, [])
         # Lets the plugin notice that this is a fresh database whose revisions mean nothing to it.
         self.db.execute("INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT 1 FROM identity)", (secrets.token_hex(8),))
         self.identity: str = self.db.execute("SELECT id FROM identity").fetchone()[0]
@@ -91,7 +106,7 @@ class Library:
         """Every recording, newest first, without the bulky `extra` column."""
         with self.lock:
             return self.db.execute(
-                "SELECT id, path, size, mtime, status, error, duration, analysed, revision, automatic, corrected "
+                "SELECT id, path, size, mtime, status, error, duration, analysed, revision, automatic, corrected, station, facts "
                 "FROM recordings ORDER BY mtime DESC").fetchall()
 
     def features_file(self, rid: int) -> Path:
@@ -121,6 +136,7 @@ class Library:
                     self.db.execute(
                         "UPDATE recordings SET size = ?, mtime = ?, status = 'waiting', error = NULL, corrected = NULL, automatic = NULL WHERE id = ?",
                         (size, mtime, row["id"]))
+                    self.db.execute("DELETE FROM exams WHERE recording = ?", (row["id"],))
                     self.features_file(row["id"]).unlink(missing_ok=True)
                     new += 1
                 elif row["status"] == "missing":
@@ -164,6 +180,9 @@ class Library:
             text = json.dumps(clean_breaks(breaks, row["duration"] or 0))
         with self.lock:
             self.db.execute("UPDATE recordings SET corrected = ?, revision = ? WHERE id = ?", (text, self._next_revision(), rid))
+            # The answers of older versions were to another question.
+            self.db.execute("DELETE FROM exams WHERE recording = ?", (rid,))
+            self._mark(rid)
             self.db.commit()
 
     def requeue(self, rid: int, decode: bool) -> None:
@@ -275,16 +294,117 @@ class Library:
                 break
         return {k: [v[0].tolist(), v[1].tolist()] for k, v in total.items()} or None
 
-    def known_logo(self, path: str) -> np.ndarray | None:
+    def known_logo(self, path: str, station: str = "") -> np.ndarray | None:
+        """The newest clear logo of this channel, or of this show where the channel is not known."""
         for row in self.all():
-            if row["automatic"] and row["path"] != path and series_of(row["path"]) == series_of(path):
-                try:
-                    with np.load(self.features_file(row["id"]), allow_pickle=False) as data:
-                        if float(data["logo_quality"]) > 0.5:
-                            return data["logo_template"].astype(np.float32)
-                except (OSError, KeyError, ValueError):
-                    continue
+            if not row["automatic"] or row["path"] == path:
+                continue
+            if row["station"] != station if station else series_of(row["path"]) != series_of(path):
+                continue
+            try:
+                with np.load(self.features_file(row["id"]), allow_pickle=False) as data:
+                    if float(data["logo_quality"]) > 0.5:
+                        return data["logo_template"].astype(np.float32)
+            except (OSError, KeyError, ValueError):
+                continue
         return None
+
+    def lengths(self) -> list[float]:
+        """Advert lengths that have become common here although they are not among the usual ones.
+
+        Only clear cuts inside certain breaks count, and only the newest recordings, so a length that
+        goes out of fashion is forgotten again.
+        """
+        revision = self.revision()
+        if self._lengths[0] == revision:
+            return self._lengths[1]
+        found: list[tuple[float, int]] = []
+        with self.lock:
+            rows = self.db.execute("SELECT id, automatic, corrected, extra FROM recordings WHERE automatic IS NOT NULL ORDER BY mtime DESC LIMIT 60").fetchall()
+        for row in rows:
+            clear = np.array([(a + b) / 2 for a, b, strength in json.loads(row["extra"] or "{}").get("junctions", []) if strength >= 0.7])
+            for b in self.breaks_of(row):
+                if b["kind"] == "commercial" and b["confidence"] >= 0.9:
+                    inside = clear[(clear >= b["start"] - 0.3) & (clear <= b["end"] + 0.3)]
+                    found += [(float(x), row["id"]) for x in np.diff(inside) if 5 <= x <= 130]
+        new: list[float] = []
+        if found:
+            length = np.array([x for x, _ in found])
+            source = np.array([r for _, r in found])
+            unusual = np.abs(length[:, None] - SPOTS).min(1) > 0.8
+            for x in np.arange(5, 130, 0.5):
+                near = np.abs(length - x) <= 0.3
+                around = (np.abs(length - x) <= 4) & unusual
+                # Often, in several recordings, and standing out from the lengths around it.
+                if near.sum() >= 8 and len(np.unique(source[near])) >= 4 and near.sum() > 3 * around.sum() * 0.6 / 8 and np.abs(SPOTS - x).min() > 0.8:
+                    new.append(round(float(np.median(length[near])), 1))
+        kept: list[float] = []
+        for x in sorted(new, key=lambda v: -(np.abs(length - v) <= 0.3).sum()):
+            if len(kept) < 5 and all(abs(x - k) > 0.8 for k in kept):
+                kept.append(x)
+        self._lengths = revision, sorted(kept)
+        return self._lengths[1]
+
+    # --- looking after itself ---
+
+    def _mark(self, rid: int) -> None:
+        """Score the automatic breaks of a corrected recording against what the person said."""
+        row = self.get(rid)
+        if not row["corrected"] or not row["automatic"]:
+            return
+        offered = [b for b in json.loads(row["automatic"]) if b["confidence"] >= self.settings.min_confidence]
+        skipped, missed = difference(offered, json.loads(row["corrected"]))
+        algorithm = json.loads(row["extra"] or "{}").get("algorithm", 0)
+        self.db.execute("INSERT OR REPLACE INTO exams VALUES (?, ?, ?, ?)", (rid, algorithm, skipped, missed))
+
+    def exam(self) -> dict | None:
+        """How the newest version compares with the one before on the same corrected recordings."""
+        with self.lock:
+            versions = [r[0] for r in self.db.execute("SELECT DISTINCT algorithm FROM exams ORDER BY algorithm DESC LIMIT 2")]
+            if len(versions) < 2:
+                return None
+            row = self.db.execute(
+                "SELECT COUNT(*) n, SUM(a.skipped) s, SUM(a.missed) m, SUM(b.skipped) sb, SUM(b.missed) mb FROM exams a "
+                "JOIN exams b ON a.recording = b.recording WHERE a.algorithm = ? AND b.algorithm = ?", versions).fetchone()
+        if not row["n"]:
+            return None
+        return verdict(row["n"], row["s"], row["m"], row["sb"], row["mb"])
+
+    def facts(self) -> list[health.Facts]:
+        out = []
+        for row in self.all():
+            if row["status"] not in ("done", "missing") or not row["automatic"]:
+                continue
+            known = json.loads(row["facts"] or "{}")
+            offered = self.published(row)
+            out.append(health.Facts(
+                id=row["id"], title=title_of(row["path"]), channel=row["station"] or "", series=series_of(row["path"]),
+                duration=row["duration"] or 0, adverts=sum(b["end"] - b["start"] for b in offered if b["kind"] == "commercial"),
+                doubtful=len(self.breaks_of(row)) - len(offered), logo=known.get("logo", False), captions=known.get("captions", False),
+                corrected=row["corrected"] is not None))
+        return out
+
+    def notices(self) -> list[dict]:
+        return health.notices(self.facts(), self.lengths(), self.exam())
+
+    @classmethod
+    def rehearsal(cls, data: Path, settings: Settings) -> "Library":
+        """A copy of the database to try things on. The measurements are shared, not copied."""
+        if not (data / "comcut.db").is_file():
+            raise FileNotFoundError(f"there is no Com-Cut database in {data}")
+        folder = Path(tempfile.mkdtemp(prefix="comcut-"))
+        source = sqlite3.connect(f"file:{(data / 'comcut.db').resolve().as_posix()}?mode=ro", uri=True)
+        target = sqlite3.connect(folder / "comcut.db")
+        with source, target:
+            source.backup(target)
+        source.close()
+        target.close()
+        (folder / "features").symlink_to((data / "features").resolve())
+        library = cls(folder, settings)
+        library.temporary = True
+        return library
+
+    temporary = False
 
     def judge(self, rid: int, features: Features) -> bool:
         """Find the breaks and store them. Returns whether what players are offered changed."""
@@ -292,7 +412,7 @@ class Library:
             self.db.execute("UPDATE recordings SET duration = ? WHERE id = ?", (features.duration, rid))
             self.db.commit()
         settings = self.settings.for_recording(self.get(rid)["mtime"], features.duration)
-        result = detect(features, settings, self.repeats_for(rid), self.known_looks(rid))
+        result = detect(features, settings, self.repeats_for(rid), self.known_looks(rid), self.lengths())
         breaks = [as_dict(b) for b in result.breaks]
         step = 2
         curve = result.evidence[: len(result.evidence) // step * step].reshape(-1, step).mean(1)
@@ -302,11 +422,13 @@ class Library:
             "gaps": [[round(float(a), 1), round(float(b), 1)] for a, b in features.gaps],
             "junctions": [[round(j.start, 2), round(j.end, 2), round(j.strength, 2)] for j in result.junctions],
         }
+        facts = {"logo": features.logo_quality > 0.3, "captions": bool((features.captions > NOTHING).any())}
         with self.lock:
             before = self.get(rid)
             row_before = self.published(before) if before["automatic"] else None
-            self.db.execute("UPDATE recordings SET status = 'done', error = NULL, analysed = ?, automatic = ?, extra = ? WHERE id = ?",
-                            (time.time(), json.dumps(breaks), json.dumps(extra), rid))
+            self.db.execute("UPDATE recordings SET status = 'done', error = NULL, analysed = ?, automatic = ?, extra = ?, station = ?, facts = ? WHERE id = ?",
+                            (time.time(), json.dumps(breaks), json.dumps(extra), features.station, json.dumps(facts), rid))
+            self._mark(rid)
             changed = row_before != self.published(self.get(rid))
             if changed:
                 self.db.execute("UPDATE recordings SET revision = ? WHERE id = ?", (self._next_revision(), rid))
@@ -316,6 +438,25 @@ class Library:
     def close(self) -> None:
         with self.lock:
             self.db.close()
+        if self.temporary:
+            shutil.rmtree(self.data, ignore_errors=True)
+
+
+def difference(offered: list[dict], wanted: list[dict]) -> tuple[float, float]:
+    """Seconds of show that would be skipped by mistake, and seconds of commercials left in."""
+    def common(x, y):
+        return sum(max(0.0, min(a["end"], b["end"]) - max(a["start"], b["start"])) for a in x for b in y)
+
+    both = common(offered, wanted)
+    length = [sum(b["end"] - b["start"] for b in x) for x in (offered, wanted)]
+    return round(max(length[0] - both, 0.0), 2), round(max(length[1] - both, 0.0), 2)
+
+
+def verdict(count: int, skipped: float, missed: float, skipped_before: float, missed_before: float) -> dict:
+    """Losing a piece of the show is worse than watching an advert, so it counts three times."""
+    now, before = 3 * skipped + missed, 3 * skipped_before + missed_before
+    return {"recordings": count, "skipped": skipped, "missed": missed, "skipped_before": skipped_before,
+            "missed_before": missed_before, "worse": now > before * 1.1 + 10}
 
 
 def as_dict(b: Break) -> dict:

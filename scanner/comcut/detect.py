@@ -19,7 +19,7 @@ from .features import LEVEL_RATE, Features
 
 ALGORITHM = 3
 
-# Adverts are sold in these lengths, in seconds.
+# Adverts are sold in these lengths, in seconds. The library adds others when they become common.
 SPOTS = np.array([10, 15, 20, 30, 45, 60, 75, 90, 120, 180], np.float64)
 MAX_SPOT = 420.0  # some charity and shopping adverts go on for minutes without a pause
 MAX_BREAK = 900.0
@@ -440,7 +440,7 @@ def _restyled(f: Features, moments: list[Junction]) -> None:
 # --- the search --------------------------------------------------------------------------------
 
 
-def _spot_score(length: np.ndarray, crowd: np.ndarray, spots: np.ndarray = SPOTS) -> np.ndarray:
+def _spot_score(length: np.ndarray, crowd: np.ndarray, spots: np.ndarray) -> np.ndarray:
     """What the length of one stretch says about it being an advert.
 
     An exact length is only worth something if it is no coincidence. With junctions everywhere, some
@@ -448,7 +448,7 @@ def _spot_score(length: np.ndarray, crowd: np.ndarray, spots: np.ndarray = SPOTS
     than for two junctions that have nothing to do with each other.
     """
     miss = np.abs(length[..., None] - spots).min(-1)
-    chance = 1 - np.exp(-np.maximum(crowd, 1e-3) * 0.4 * len(SPOTS))
+    chance = 1 - np.exp(-np.maximum(crowd, 1e-3) * 0.4 * len(spots))
     exact = np.clip(np.log(0.85 / chance), 0, 2.0)
     score = np.where(miss < 0.2, exact, np.where(miss < 0.45, 0.7 * exact, np.where(miss < 0.8, 0.0, -1.0)))
     score = np.where(length < 4.5, -3.0, score)
@@ -478,14 +478,14 @@ def _schedule(times: np.ndarray, duration: float, settings: Settings) -> np.ndar
     return bonus
 
 
-def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray) -> np.ndarray:
+def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray, spots: np.ndarray) -> np.ndarray:
     """What the station logo says about one stretch between two junctions being an advert.
 
     A logo that is off for ten seconds is nearly as telling as one that is off for forty: stations
     hide it for whole scenes after a break or during credits, not second by second. A logo that is
     on speaks for the show, except in a station's own promos, and those have an advert's length.
     """
-    odd = np.abs(length[..., None] - SPOTS).min(-1) > 0.8
+    odd = np.abs(length[..., None] - spots).min(-1) > 0.8
     return 3.0 * (1 - np.exp(-off / 8)) + LONG_OFF * off - 0.25 * on - np.where(odd & (on >= 4), 3.0, 0)
 
 
@@ -497,7 +497,7 @@ def _voice_score(own: np.ndarray, other: np.ndarray, trust: float) -> np.ndarray
     return VOICE * trust * ((1 - np.exp(-other / 5)) - (1 - np.exp(-own / 12)))
 
 
-def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo: np.ndarray, voices, bonus: np.ndarray):
+def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo: np.ndarray, voices, bonus: np.ndarray, spots: np.ndarray):
     """The best set of breaks. Returns [(first junction, last junction, gain, inner junctions)]."""
     times = np.array([j.time for j in junctions])
     rarity = np.array([j.rarity for j in junctions])
@@ -524,11 +524,11 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
             continue
         k = np.arange(lo, j)
         length = times[j] - times[k]
-        said = _logo_score(off[j] - off[k], on[j] - on[k], length) - (total[j] - total[k])
+        said = _logo_score(off[j] - off[k], on[j] - on[k], length, spots) - (total[j] - total[k])
         # Seconds of one scene all look alike: they are one observation, not many.
         said -= LOOKS * np.tanh((look[j] - look[k]) / LOOKS)
         said += _voice_score(own[j] - own[k], other[j] - other[k], voices[2])
-        spot = _spot_score(length, np.maximum(crowd[j], crowd[k])) + said - (skipped[j] - skipped[k + 1])
+        spot = _spot_score(length, np.maximum(crowd[j], crowd[k]), spots) + said - (skipped[j] - skipped[k + 1])
         partial = edge[k] | edge[j]  # an advert cut off by the edge of the file can have any length
         # but something other than its position has to say that it is one.
         spot = np.where(partial & (length < 125), np.maximum(spot, said - np.where(said < 1, 5.0, 0)), spot)
@@ -584,8 +584,10 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
 
 
 def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] | None = None,
-           known: dict | None = None) -> Result:
+           known: dict | None = None, lengths: list[float] | None = None) -> Result:
+    """`lengths` are advert lengths learned from other recordings, on top of the usual ones."""
     settings = settings or Settings()
+    spots = np.union1d(SPOTS, lengths or [])
     repeats = repeats or []
     seconds = int(np.ceil(f.duration)) + 1
     looks = _looks(f, seconds)
@@ -603,7 +605,9 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     for r in repeats:
         a, b = int(round(r.start)), max(int(round(r.end)), int(round(r.start)) + 1)
         fixed[a:b] += r.weight
-    fixed += _silent_captions(f, logo, seconds)
+    silent = _silent_captions(f, logo, seconds)
+    quiet = silent < 0
+    fixed += silent
     # A clear station logo knows better than captions, so they speak up where there is none.
     own, other, trust = _voices(f, seconds)
     voices = own, other, trust * (1 - 0.7 * looks.logo_weight)
@@ -624,30 +628,30 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     if settings.post_padding > 0:
         ours[int(f.duration - settings.post_padding) + 30 :] = False
     seen = _learned(looks, np.ones(seconds, bool), known, ours)[0] if known else early
-    chosen = _search(nodes, fixed, seen, logo, voices, bonus)
+    chosen = _search(nodes, fixed, seen, logo, voices, bonus, spots)
     counts: dict = {}
     for _ in range(4):
         show = np.ones(seconds, bool)
         for i, j, _, _ in chosen:
             show[int(nodes[i].time) : int(np.ceil(nodes[j].time))] = False
         seen, counts = _learned(looks, show, known, ours)
-        again = _search(nodes, fixed, seen, logo, voices, bonus)
+        again = _search(nodes, fixed, seen, logo, voices, bonus, spots)
         same = [(a[0], a[1]) for a in again] == [(a[0], a[1]) for a in chosen]
         chosen = again
         if same:
             break
 
     breaks = []
-    luck = _luck(nodes) if chosen else 0.0
+    luck = _luck(nodes, spots) if chosen else 0.0
     for i, j, gain, path in chosen:
         a, b = nodes[i], nodes[j]
         start, end = _over_gaps(float(a.start), float(b.end), f.gaps)
         if end - start < settings.min_break:
             continue
-        gain -= min(luck, max(_timing(nodes, i, j, path, 0.0), 0.0))
+        gain -= min(luck, max(_timing(nodes, i, j, path, spots), 0.0))
         confidence = float(1 - np.exp(-max(gain, 0) / 7))
         breaks.append(Break(start, end, round(min(confidence, 0.99), 3), "commercial",
-                            [nodes[k].time for k in path], _explain(looks, repeats, nodes, i, j, path)))
+                            [nodes[k].time for k in path], _explain(looks, repeats, nodes, i, j, path, spots, quiet)))
     if settings.mark_padding:
         breaks = _neighbours(breaks, f.duration, settings)
     return Result(breaks, moments, fixed + seen + 0.2 * logo, counts)
@@ -664,7 +668,7 @@ def _over_gaps(start: float, end: float, gaps) -> tuple[float, float]:
     return start, end
 
 
-def _explain(looks: _Looks, repeats, nodes, i, j, path) -> list[str]:
+def _explain(looks: _Looks, repeats, nodes, i, j, path, spots, quiet) -> list[str]:
     a, b = nodes[i].time, nodes[j].time
     span = slice(int(np.ceil(a)), max(int(b), int(np.ceil(a)) + 1))
     notes = []
@@ -672,6 +676,8 @@ def _explain(looks: _Looks, repeats, nodes, i, j, path) -> list[str]:
         part = looks.logo[span]
         if len(part) and (part < 0).mean() > 0.6:
             notes.append(f"station logo missing {(part < 0).mean():.0%} of the time")
+    if quiet[span].mean() > 0.6:
+        notes.append("no captions")
     bins, _, _ = looks.table["picture shape"]
     seen = bins[bins >= 0]
     if len(seen):
@@ -681,7 +687,7 @@ def _explain(looks: _Looks, repeats, nodes, i, j, path) -> list[str]:
             notes.append("different picture shape")
     points = [a] + [nodes[k].time for k in path] + [b]
     lengths = np.diff(points)
-    exact = int((np.abs(lengths[:, None] - SPOTS).min(1) < 0.45).sum())
+    exact = int((np.abs(lengths[:, None] - spots).min(1) < 0.45).sum())
     if exact:
         notes.append(f"{exact} of {len(lengths)} parts have an advert's exact length")
     marks = [nodes[k] for k in (i, j) if nodes[k].strength >= 0]
@@ -693,7 +699,7 @@ def _explain(looks: _Looks, repeats, nodes, i, j, path) -> list[str]:
     return notes
 
 
-def _luck(nodes: list[Junction], tries: int = 12) -> float:
+def _luck(nodes: list[Junction], spots: np.ndarray, tries: int = 12) -> float:
     """How good a break this recording's own junctions make when their order means nothing.
 
     Whatever exact lengths and clear junctions add up to by chance is no proof of a break.
@@ -711,12 +717,12 @@ def _luck(nodes: list[Junction], tries: int = 12) -> float:
         mixed = [Junction(float(t), float(t), inner[k].strength) for t, k in zip(times, rng.permutation(len(inner)))]
         _rate_rarity(mixed)
         # Without the file's edges, which are worth something for another reason.
-        found = _search(mixed, nothing, nothing, nothing, (nothing, nothing, 0.0), np.zeros((len(mixed), len(mixed))))
+        found = _search(mixed, nothing, nothing, nothing, (nothing, nothing, 0.0), np.zeros((len(mixed), len(mixed))), spots)
         best.append(max((g for _, _, g, _ in found), default=0.0))
     return float(max(best))
 
 
-def _timing(nodes: list[Junction], i: int, j: int, path: list[int], bonus: float) -> float:
+def _timing(nodes: list[Junction], i: int, j: int, path: list[int], spots: np.ndarray) -> float:
     """The part of a break's score that comes from its junctions and lengths alone."""
     keep = [nodes[k] for k in (i, *path, j)]
     times = np.array([k.time for k in keep])
@@ -724,10 +730,10 @@ def _timing(nodes: list[Junction], i: int, j: int, path: list[int], bonus: float
     clear = np.array([k.strength * k.rarity for k in keep])
     edge = np.array([k.strength < 0 for k in keep])
     length = np.diff(times)
-    spots = _spot_score(length, np.maximum(crowd[1:], crowd[:-1]))
-    spots = np.where(edge[1:] | edge[:-1], np.maximum(spots, -5.0), spots)
+    each = _spot_score(length, np.maximum(crowd[1:], crowd[:-1]), spots)
+    each = np.where(edge[1:] | edge[:-1], np.maximum(each, -5.0), each)
     outer = np.where(edge, 0.0, 5.0 * clear - 2.0)[[0, -1]].sum()
-    return float(spots.sum() + (4.0 * clear[1:-1] - 1.6).sum() + outer + _break_score(times[-1:] - times[:1])[0] + bonus)
+    return float(each.sum() + (4.0 * clear[1:-1] - 1.6).sum() + outer + _break_score(times[-1:] - times[:1])[0])
 
 
 def _neighbours(breaks: list[Break], duration: float, settings: Settings) -> list[Break]:

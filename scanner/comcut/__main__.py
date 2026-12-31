@@ -91,6 +91,43 @@ def cut(args) -> None:
     print(f"Wrote {args.output}: {_clock(sum(b - a for a, b in kept))} of show, {len(breaks)} parts left out")
 
 
+def exam(args) -> None:
+    """Try this version on every recording that a person corrected, without changing anything."""
+    from . import features
+    from .library import Library, difference, verdict
+
+    library = Library.rehearsal(args.data, _settings())
+    limit = library.settings.min_confidence
+    total = [0.0, 0.0, 0.0, 0.0]
+    count = 0
+    try:
+        for row in library.all():
+            if not row["corrected"] or not row["automatic"]:
+                continue
+            try:
+                f = features.Features.load(library.features_file(row["id"]))
+            except (OSError, ValueError, KeyError):
+                if not (args.recordings / row["path"]).is_file():
+                    continue  # measured by another version, and the recording is gone
+                f = features.extract(args.recordings / row["path"], int(_number("COMCUT_THREADS", 2)))
+            before = difference([b for b in json.loads(row["automatic"]) if b["confidence"] >= limit], json.loads(row["corrected"]))
+            library.judge(row["id"], f)
+            now = difference([b for b in json.loads(library.get(row["id"])["automatic"]) if b["confidence"] >= limit], json.loads(row["corrected"]))
+            total = [a + b for a, b in zip(total, (*now, *before))]
+            count += 1
+            print(f"{Path(row['path']).stem}: skips {now[0]:.1f} s of show (before {before[0]:.1f}), misses {now[1]:.1f} s of commercials (before {before[1]:.1f})")
+    finally:
+        library.close()
+    if not count:
+        print("Nothing to compare with yet: no recording has been corrected.")
+        return
+    result = verdict(count, *total)
+    print(f"All {count}: skips {total[0]:.1f} s of show (before {total[2]:.1f}), misses {total[1]:.1f} s of commercials (before {total[3]:.1f})")
+    if result["worse"]:
+        sys.exit("This version does worse on your recordings.")
+    print("This version does at least as well on your recordings.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="comcut", description="Find commercials in TV recordings.")
     parser.add_argument("--version", action="version", version=__version__)
@@ -109,6 +146,10 @@ def main() -> None:
     p.add_argument("file", type=Path)
     p.add_argument("-o", "--output", type=Path, required=True)
     p.set_defaults(run=cut)
+    p = sub.add_parser("exam", help="try this version on the recordings you corrected, without changing anything")
+    p.add_argument("--recordings", type=Path, default=Path(os.environ.get("COMCUT_RECORDINGS", "/recordings")))
+    p.add_argument("--data", type=Path, default=Path(os.environ.get("COMCUT_DATA", "/data")))
+    p.set_defaults(run=exam)
     args = parser.parse_args()
     logging.basicConfig(level=os.environ.get("COMCUT_LOG", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
     try:

@@ -13,6 +13,10 @@ header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; bo
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 20px; margin: 0; overflow-wrap: anywhere; }
 #status { margin: 0; color: var(--soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#notices { list-style: none; margin: 0; padding: 0; }
+#notices li { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 9px 20px; border-bottom: 1px solid var(--line); border-left: 4px solid var(--ad); background: var(--panel); }
+#notices li.good { border-left-color: var(--show); }
+#notices span { flex: 1 1 300px; }
 #layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: calc(100vh - 53px); }
 #list { border-right: 1px solid var(--line); padding: 12px 8px; }
 #list h3 { margin: 14px 10px 4px; font-size: 13px; color: var(--soft); font-weight: 600; }

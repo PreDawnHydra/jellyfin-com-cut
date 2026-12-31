@@ -17,41 +17,12 @@ import re
 import numpy as np
 
 from .media import Probe, repair_clock
+from .stream import PACKET, packets
 
 UNKNOWN, NOTHING, POP_ON, ROLL_UP, PAINT_ON = -1, 0, 1, 2, 3
 _STYLE = {0x20: POP_ON, 0x25: ROLL_UP, 0x26: ROLL_UP, 0x27: ROLL_UP, 0x29: PAINT_ON}
-_PACKET = 188
 _REACH = 256  # longer than any block of caption data
 _ODD = np.array([bin(i).count("1") % 2 == 1 for i in range(256)])
-
-
-def _packets(path, block: int = 40000):
-    """The file as arrays of whole transport packets, finding the beat again after damage."""
-    with open(path, "rb") as src:
-        rest = b""
-        while True:
-            data = src.read(block * _PACKET)
-            if not data:
-                return
-            data = rest + data
-            at = 0
-            while len(data) - at >= _PACKET:
-                n = (len(data) - at) // _PACKET
-                rows = np.frombuffer(data, np.uint8, n * _PACKET, at).reshape(n, _PACKET)
-                wrong = np.flatnonzero(rows[:, 0] != 0x47)
-                good = int(wrong[0]) if len(wrong) else n
-                if good:
-                    yield rows[:good]
-                    at += good * _PACKET
-                if len(wrong):
-                    window = np.frombuffer(data, np.uint8, len(data) - at, at)
-                    if len(window) < 5 * _PACKET:
-                        break
-                    beat = np.all([window[k * _PACKET : len(window) - (4 - k) * _PACKET] == 0x47 for k in range(5)], axis=0)
-                    beat[0] = False
-                    found = np.flatnonzero(beat)
-                    at += int(found[0]) if len(found) else max(len(window) - 5 * _PACKET, 1)
-            rest = data[at:]
 
 
 def _stamp(b: np.ndarray) -> float:
@@ -65,14 +36,14 @@ def _pictures(path, pid: int, escaped: bool):
     base = 0  # how much of the video stream came before `carry`
     marks: list[tuple[int, float, float]] = []  # where pictures begin, and when they are due
     now = (float("nan"), float("nan"))
-    for rows in _packets(path):
+    for rows in packets(path):
         mine = rows[((rows[:, 1] & 0x1F).astype(int) << 8 | rows[:, 2]) == pid]
         mine = mine[(mine[:, 3] & 0x10 > 0) & (mine[:, 1] & 0x80 == 0)]
         if not len(mine):
             continue
-        skip = np.minimum(np.where(mine[:, 3] & 0x20, 5 + mine[:, 4].astype(int), 4), _PACKET)
-        stream = np.concatenate([carry, mine[np.arange(_PACKET) >= skip[:, None]]])
-        begins = len(carry) + np.cumsum(_PACKET - skip) - (_PACKET - skip)
+        skip = np.minimum(np.where(mine[:, 3] & 0x20, 5 + mine[:, 4].astype(int), 4), PACKET)
+        stream = np.concatenate([carry, mine[np.arange(PACKET) >= skip[:, None]]])
+        begins = len(carry) + np.cumsum(PACKET - skip) - (PACKET - skip)
         for at in begins[(mine[:, 1] & 0x40) > 0]:
             head = stream[at : at + 19]
             if len(head) == 19 and not head[0] and not head[1] and head[2] == 1 and head[7] & 0x80:
@@ -100,7 +71,7 @@ def _pictures(path, pid: int, escaped: bool):
 def read(path, info: Probe, seconds: int, limit: float) -> tuple[np.ndarray, np.ndarray]:
     """The style of the text that arrives in each second, and the moments at which the style changes."""
     nothing = np.full(seconds, UNKNOWN, np.int8), np.zeros(0)
-    if info.pid is None or os.path.getsize(path) < 10 * _PACKET:
+    if info.pid is None or os.path.getsize(path) < 10 * PACKET:
         return nothing
     pictures = list(_pictures(path, info.pid, info.codec != "mpeg2video"))
     if len(pictures) < 100:

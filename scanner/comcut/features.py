@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import captions, fingerprint, media
+from . import captions, fingerprint, media, stream
 from .logo import Corners
 
 VERSION = 3
@@ -42,6 +42,7 @@ class Features:
     gaps: np.ndarray  # stretches without reception, (n, 2) seconds
     captions: np.ndarray  # style of the caption text arriving in each second, see captions.py (-1: unknown)
     restyled: np.ndarray  # the moments at which the caption style changes
+    station: str = ""  # the channel, see stream.py
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp.npz")
@@ -54,7 +55,7 @@ class Features:
             if int(data["version"]) != VERSION:
                 raise ValueError("made by another version")
             values = {f.name: data[f.name] for f in fields(cls)}
-        for name in ("version", "rate", "duration", "logo_quality"):
+        for name in ("version", "rate", "duration", "logo_quality", "station"):
             values[name] = values[name].item()
         return cls(**values)
 
@@ -195,4 +196,5 @@ def extract(path, threads: int = 0, known_logo: np.ndarray | None = None) -> Fea
         box=table[:, 4:8].astype(np.uint8), level=level.astype(np.float16), channels=channels,
         prints=prints, logo_score=score.astype(np.float16), logo_quality=quality, logo_template=template,
         gaps=np.array(gaps, np.float64).reshape(-1, 2), captions=styles, restyled=restyled,
+        station=stream.station(path),
     )

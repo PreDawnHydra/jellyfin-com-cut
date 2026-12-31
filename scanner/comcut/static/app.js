@@ -79,9 +79,22 @@ async function refresh() {
       drawList();
       if (after && !open.dirty && JSON.stringify(before) !== JSON.stringify(after)) await show(open.id);
     }
+    drawNotices(status.notices); // after the list: its buttons lead there
   } catch {
     $("status").textContent = "Com-Cut is not answering. Trying again.";
   }
+}
+
+let noticed = "";
+function drawNotices(notices) {
+  if (JSON.stringify(notices) === noticed) return;
+  noticed = JSON.stringify(notices);
+  $("notices").hidden = !notices.length;
+  $("notices").replaceChildren(...notices.map((n) => {
+    const known = n.recordings.find((id) => listing.some((r) => r.id === id));
+    return el("li", { class: n.kind === "lengths" ? "good" : "" }, el("span", {}, n.text),
+      known && el("button", { type: "button", onclick: () => pick(known) }, "Check"));
+  }));
 }
 
 function drawList() {
