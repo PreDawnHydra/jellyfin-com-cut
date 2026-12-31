@@ -154,6 +154,15 @@ def test_corrections_survive_a_new_analysis(setup):
     assert library.published(library.get(row["id"])) == []
 
 
+def test_an_update_judges_again(setup, monkeypatch):
+    library, _, _ = setup
+    assert Library(library.data, Settings()).next_waiting() is None
+    monkeypatch.setattr("comcut.library.ALGORITHM", 999)
+    again = Library(library.data, Settings())
+    assert again.next_waiting() is not None and all(again.published(r) for r in again.all())
+    again.close()
+
+
 def test_path_matching(setup):
     library, _, _ = setup
     path = "/media/Recordings/Shows/A Show/Season 1/A Show S01E02.ts"

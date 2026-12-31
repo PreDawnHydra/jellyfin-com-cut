@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pytest
 from helpers import RATE, Tape, breaks, close
@@ -140,6 +142,20 @@ def test_padding_comes_from_the_clock():
     assert (late.pre_padding, late.post_padding) == (20, 180)
     none = s.for_recording(half_past, 1800)
     assert (none.pre_padding, none.post_padding) == (0, 0)
+    copied = s.for_recording(half_past + 77, 1800 + 240)  # the file's time says nothing any more
+    assert (copied.pre_padding, copied.post_padding) == (0, 0)
+
+
+def test_four_noisy_hours_stay_quick():
+    tape = Tape(logo=False)
+    for n in range(24):
+        for _ in range(24):
+            tape.show(20.7)
+        tape.ads(30, 30, 30, 30)
+    f = tape.features()
+    started = time.time()
+    detect(f)
+    assert time.time() - started < 20
 
 
 def test_rate_is_ntsc():

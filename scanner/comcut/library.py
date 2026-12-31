@@ -68,6 +68,10 @@ class Library:
         # Lets the plugin notice that this is a fresh database whose revisions mean nothing to it.
         self.db.execute("INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT 1 FROM identity)", (secrets.token_hex(8),))
         self.identity: str = self.db.execute("SELECT id FROM identity").fetchone()[0]
+        # A new version may judge better. The stored measurements make that quick.
+        for row in self.db.execute("SELECT id, extra FROM recordings WHERE status = 'done'").fetchall():
+            if json.loads(row["extra"] or "{}").get("algorithm") != ALGORITHM:
+                self.db.execute("UPDATE recordings SET status = 'waiting' WHERE id = ?", (row["id"],))
         self.db.commit()
 
     # --- basics ---

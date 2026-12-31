@@ -23,6 +23,7 @@ ALGORITHM = 2
 SPOTS = np.array([10, 15, 20, 30, 45, 60, 75, 90, 120, 180], np.float64)
 MAX_SPOT = 420.0  # some charity and shopping adverts go on for minutes without a pause
 MAX_BREAK = 900.0
+MAX_JUNCTIONS = 1500  # more only slows the search down
 TINTS = 13  # steps on each axis of the colour map
 
 
@@ -39,11 +40,16 @@ class Settings:
 
         The configured padding is only what was asked for: a tuner may start late, and older
         recordings may have had none. Programmes start and end on five-minute marks, so the time
-        the file was finished tells how far it reaches past them. No match means no padding.
+        the file was finished tells how far it reaches past them. A copied file has lost that time,
+        so at least one side has to agree with the settings before either is believed.
         """
         grid = 300
         before = -(finished - duration) % grid
         after = finished % grid
+        starts = self.pre_padding > 0 and abs(before - self.pre_padding) <= 10
+        stops = self.post_padding > 0 and abs(after - self.post_padding) <= 10
+        if not starts and not stops:
+            return replace(self, pre_padding=0.0, post_padding=0.0)
         return replace(
             self,
             pre_padding=before if 5 <= before <= self.pre_padding + 30 else 0.0,
@@ -156,8 +162,9 @@ def find_junctions(f: Features) -> list[Junction]:
     for a, b in f.gaps:  # anything can happen while there is no reception
         found.append(Junction(float(a), float(a), 0.4))
         found.append(Junction(float(b), float(b), 0.4))
-    found.sort(key=lambda j: j.time)
-    return found
+    if len(found) > MAX_JUNCTIONS:
+        found = sorted(found, key=lambda j: -j.strength)[:MAX_JUNCTIONS]
+    return sorted(found, key=lambda j: j.time)
 
 
 # --- evidence per second -----------------------------------------------------------------------
