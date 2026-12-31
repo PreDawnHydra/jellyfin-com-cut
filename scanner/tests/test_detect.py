@@ -95,6 +95,12 @@ def test_a_captioned_advert_is_still_an_advert():
     assert close(breaks(detect(tape.features())), [(400, 550)])
 
 
+def test_captioned_adverts_count_where_they_are_usual():
+    # On this channel most adverts are captioned like the show, so that is no reason to doubt one.
+    tape = Tape(captions=True).show(400).ads(30, 30, 15, 45, captions=1).show(400).ads(30, 30, 30, captions=1).show(300)
+    assert close(breaks(detect(tape.features())), [(400, 520), (920, 1010)])
+
+
 def test_captions_that_pause_in_a_quiet_scene_are_not_a_break():
     tape = Tape(captions=True).show(300).show(40, captions=0).show(400).ads(30, 30, 30).show(300)
     assert close(breaks(detect(tape.features())), [(740, 830)])

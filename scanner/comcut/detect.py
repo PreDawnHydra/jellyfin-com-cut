@@ -30,6 +30,7 @@ LOOKS = 14.0  # what the look of one advert says at most
 LEAST_ADS = 60  # seconds of adverts it takes to know what they look like here
 LONG_OFF = 0.04  # what every further second without the station logo adds
 VOICE = 3.0  # what the caption style says about one advert at most
+CAUTION = 0.03  # what every second of a break has to earn where no station logo vouches for it
 TINTS = 13  # steps on each axis of the colour map
 APART = 300  # seconds around a moment that may not testify about it: more than a break lasts
 
@@ -381,33 +382,57 @@ def _caption_gaps(f: Features) -> tuple[np.ndarray, list[tuple[int, int]]]:
     return known, [(int(a) + 1, int(b)) for a, b in zip(ends, ends[1:]) if b - a - 1 >= QUIET_LINES and known[a + 1 : b].mean() > 0.9]
 
 
-def _silent_captions(f: Features, logo: np.ndarray, seconds: int) -> np.ndarray:
-    """Evidence from captions that stop. Many adverts have none, while programmes nearly always do.
+class _Captions:
+    """Where captions are missing, where they come in the style of the show, and where in another.
 
-    Captions that are there prove nothing: plenty of adverts are captioned as well. How much their
-    absence says depends on how rare it is in this recording.
+    Programmes nearly always have captions, in one style. Adverts have none, the same style or
+    another one, and in what proportion differs a lot between channels. So the proportions are
+    counted, inside and outside the breaks found so far.
     """
-    out = np.zeros(seconds, np.float32)
-    known, gaps = _caption_gaps(f)
-    if known.any():
-        share = sum(b - a for a, b in gaps) / known.sum()
-        for a, b in gaps:
-            out[a + 3 : min(b - 3, seconds)] = -0.16 * max(0.0, 1 - share / 0.4)
-    return np.where(logo > 0, 0, out)  # with the logo on screen it is only a quiet scene
 
+    def __init__(self, f: Features, seconds: int):
+        self.own, self.other = np.zeros(seconds, np.float32), np.zeros(seconds, np.float32)
+        self.known, self.gaps = _caption_gaps(f)
+        self.there = bool(self.known.any())
+        if self.there:
+            usual = np.bincount(f.captions[f.captions > 0]).argmax()
+            for t in np.flatnonzero(f.captions > 0):
+                here = self.own if f.captions[t] == usual else self.other
+                here[max(t - 1, 0) : t + 3] = 1
+            self.other[self.own > 0] = 0
 
-def _voices(f: Features, seconds: int) -> tuple[np.ndarray, np.ndarray, float]:
-    """Where captions come in the style this recording mostly uses, and where in another one."""
-    own, other = np.zeros(seconds, np.float32), np.zeros(seconds, np.float32)
-    known, gaps = _caption_gaps(f)
-    if not known.any():
-        return own, other, 0.0
-    usual = np.bincount(f.captions[f.captions > 0]).argmax()
-    trust = max(0.0, 1 - sum(b - a for a, b in gaps) / known.sum() / 0.4)
-    for t in np.flatnonzero(f.captions > 0):
-        here = own if f.captions[t] == usual else other
-        here[max(t - 1, 0) : t + 3] = 1
-    return own, np.where(own > 0, 0, other), trust
+    def silence(self, logo: np.ndarray, show: np.ndarray | None) -> np.ndarray:
+        """Evidence from captions that stop. It depends on how rarely the show itself has none."""
+        out = np.zeros(len(self.own), np.float32)
+        if self.there:
+            quiet = np.zeros(len(out), bool)
+            for a, b in self.gaps:
+                quiet[a:b] = True
+            seconds = self.known.sum()
+            if show is None:  # nothing known yet, but about a quarter will be adverts
+                share = max(quiet.sum() / seconds - 0.2, 0) / 0.8
+            else:
+                share = (quiet & show).sum() / max(show[: len(self.known)].sum(), 1)
+            for a, b in self.gaps:
+                out[a + 3 : max(b - 3, a + 3)] = -0.16 * max(0.0, 1 - share / 0.4)
+        return np.where(logo > 0, 0, out)  # with the logo on screen it is only a quiet scene
+
+    def odds(self, adverts: list[tuple[float, float]], show: np.ndarray) -> tuple[float, float]:
+        """What one advert's length of captions says, in the show's style and in another."""
+        if not self.there:
+            return 0.0, 0.0
+
+        def kinds(stretches) -> tuple[int, int, int]:
+            seen = [(self.own[int(a) : int(b)].mean(), self.other[int(a) : int(b)].mean()) for a, b in stretches]
+            return len(seen), sum(x >= 0.15 and x > 3 * y for x, y in seen), sum(y >= 0.15 and y > 3 * x for x, y in seen)
+
+        inside = kinds([(a, b) for a, b in adverts if 9 <= b - a <= 130])
+        outside = kinds([(t, t + 30) for t in range(0, len(show) - 30, 30) if show[t : t + 30].all()])
+        out = []
+        for k, usual_in, usual_out in ((1, 0.4, 0.95), (2, 0.1, 0.02)):
+            p, q = (inside[k] + 4 * usual_in) / (inside[0] + 4), (outside[k] + 4 * usual_out) / (outside[0] + 4)
+            out.append(float(np.clip(np.log(p / q), -VOICE, VOICE)))
+        return out[0], out[1]
 
 
 def _caption_edges(f: Features, moments: list[Junction]) -> list[Junction]:
@@ -490,12 +515,13 @@ def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray, spots: np.n
     return 3.0 * (1 - np.exp(-off / 8)) + LONG_OFF * off - 0.25 * on - np.where((odd | (on > 0.5 * length)) & (on >= 4), 3.0, 0)
 
 
-def _voice_score(own: np.ndarray, other: np.ndarray, trust: float) -> np.ndarray:
-    """Captions in the show's style speak for the show, others for an advert, but either only once.
+def _voice_score(own: np.ndarray, other: np.ndarray, odds: tuple[float, float]) -> np.ndarray:
+    """What the caption style says about one stretch being an advert.
 
-    Two minutes of captioned advert are not more like the show than half a minute is.
+    It says so only once: two minutes of captioned advert are not more like the show than half a
+    minute is.
     """
-    return VOICE * trust * ((1 - np.exp(-other / 5)) - (1 - np.exp(-own / 12)))
+    return odds[0] * (1 - np.exp(-own / 12)) + odds[1] * (1 - np.exp(-other / 5))
 
 
 def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo: np.ndarray, voices, bonus: np.ndarray, spots: np.ndarray):
@@ -606,12 +632,12 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     for r in repeats:
         a, b = int(round(r.start)), max(int(round(r.end)), int(round(r.start)) + 1)
         fixed[a:b] += r.weight
-    silent = _silent_captions(f, logo, seconds)
-    quiet = silent < 0
-    fixed += silent
-    # A clear station logo knows better than captions, so they speak up where there is none.
-    own, other, trust = _voices(f, seconds)
-    voices = own, other, trust * (1 - 0.7 * looks.logo_weight)
+    captions = _Captions(f, seconds)
+    silent = captions.silence(logo, None)
+
+    # Losing a scene is worse than seeing an advert. A clear logo settles which it is; without one
+    # there has to be something to say for every second.
+    fixed += (1 - looks.logo_weight) * CAUTION
 
     # First look: only what needs no knowledge of this show. The most common picture shape is
     # nearly always the show's own, so it may speak early.
@@ -629,19 +655,23 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     if settings.post_padding > 0:
         ours[int(f.duration - settings.post_padding) + 30 :] = False
     seen = _learned(looks, np.ones(seconds, bool), known, ours)[0] if known else early
-    chosen = _search(nodes, fixed, seen, logo, voices, bonus, spots)
+    chosen = _search(nodes, fixed + silent, seen, logo, (captions.own, captions.other, captions.odds([], np.zeros(seconds, bool))), bonus, spots)
     counts: dict = {}
     for _ in range(4):
         show = np.ones(seconds, bool)
         for i, j, _, _ in chosen:
             show[int(nodes[i].time) : int(np.ceil(nodes[j].time))] = False
         seen, counts = _learned(looks, show, known, ours)
-        again = _search(nodes, fixed, seen, logo, voices, bonus, spots)
+        silent = captions.silence(logo, show & ours)
+        points = [[nodes[k].time for k in (i, *path, j)] for i, j, _, path in chosen]
+        odds = captions.odds([x for p in points for x in zip(p, p[1:])], show & ours)
+        again = _search(nodes, fixed + silent, seen, logo, (captions.own, captions.other, odds), bonus, spots)
         same = [(a[0], a[1]) for a in again] == [(a[0], a[1]) for a in chosen]
         chosen = again
         if same:
             break
 
+    quiet = silent < 0
     breaks = []
     luck = _luck(nodes, spots) if chosen else 0.0
     for i, j, gain, path in chosen:
@@ -655,7 +685,7 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
                             [nodes[k].time for k in path], _explain(looks, repeats, nodes, i, j, path, spots, quiet)))
     if settings.mark_padding:
         breaks = _neighbours(breaks, f.duration, settings)
-    return Result(breaks, moments, fixed + seen + 0.2 * logo, counts)
+    return Result(breaks, moments, fixed + silent + seen + 0.2 * logo, counts)
 
 
 def _over_gaps(start: float, end: float, gaps) -> tuple[float, float]:
@@ -718,7 +748,7 @@ def _luck(nodes: list[Junction], spots: np.ndarray, tries: int = 12) -> float:
         mixed = [Junction(float(t), float(t), inner[k].strength) for t, k in zip(times, rng.permutation(len(inner)))]
         _rate_rarity(mixed)
         # Without the file's edges, which are worth something for another reason.
-        found = _search(mixed, nothing, nothing, nothing, (nothing, nothing, 0.0), np.zeros((len(mixed), len(mixed))), spots)
+        found = _search(mixed, nothing, nothing, nothing, (nothing, nothing, (0.0, 0.0)), np.zeros((len(mixed), len(mixed))), spots)
         best.append(max((g for _, _, g, _ in found), default=0.0))
     return float(max(best))
 
