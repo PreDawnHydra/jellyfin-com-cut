@@ -88,8 +88,11 @@ class Library:
             return self.db.execute("SELECT * FROM recordings WHERE id = ?", (rid,)).fetchone()
 
     def all(self) -> list[sqlite3.Row]:
+        """Every recording, newest first, without the bulky `extra` column."""
         with self.lock:
-            return self.db.execute("SELECT * FROM recordings ORDER BY mtime DESC").fetchall()
+            return self.db.execute(
+                "SELECT id, path, size, mtime, status, error, duration, analysed, revision, automatic, corrected "
+                "FROM recordings ORDER BY mtime DESC").fetchall()
 
     def features_file(self, rid: int) -> Path:
         return self.data / "features" / f"{rid}.npz"
@@ -256,8 +259,9 @@ class Library:
         me = self.get(rid)
         series, total, used = series_of(me["path"]), {}, 0
         for row in self.all():
-            if row["id"] == rid or not row["extra"] or series_of(row["path"]) != series:
+            if row["id"] == rid or not row["automatic"] or series_of(row["path"]) != series:
                 continue
+            row = self.get(row["id"])
             breaks = self.breaks_of(row)
             if not row["corrected"] and any(b["confidence"] < 0.6 for b in breaks if b["kind"] == "commercial"):
                 continue

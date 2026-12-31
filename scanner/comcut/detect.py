@@ -66,6 +66,7 @@ class Junction:
     strength: float  # 0..1
     black: float = 0.0
     silence: float = 0.0
+    rarity: float = 1.0  # 1: stands out from its surroundings, near 0: one of a crowd
 
     @property
     def time(self) -> float:
@@ -165,6 +166,20 @@ def find_junctions(f: Features) -> list[Junction]:
     if len(found) > MAX_JUNCTIONS:
         found = sorted(found, key=lambda j: -j.strength)[:MAX_JUNCTIONS]
     return sorted(found, key=lambda j: j.time)
+
+
+def _rate_rarity(junctions: list[Junction]) -> None:
+    """Notice where junctions are too common to mean anything.
+
+    In a quiet studio the sound drops out at nearly every cut. With a candidate every few seconds,
+    some will be exactly thirty seconds apart by pure chance.
+    """
+    times = np.array([j.time for j in junctions])
+    strength = np.array([j.strength for j in junctions])
+    for j in junctions:
+        near = (np.abs(times - j.time) < 30) & (np.abs(times - j.time) > 0.5) & (strength >= j.strength - 0.1)
+        # Back-to-back ten-second adverts give six a minute. More than that is something else.
+        j.rarity = min(1.0, (6 / max(int(near.sum()), 1)) ** 1.5)
 
 
 # --- evidence per second -----------------------------------------------------------------------
@@ -319,9 +334,10 @@ def _learned(looks: _Looks, show: np.ndarray, known: dict | None) -> tuple[np.nd
 # --- the search --------------------------------------------------------------------------------
 
 
-def _spot_score(length: np.ndarray) -> np.ndarray:
+def _spot_score(length: np.ndarray, rarity: np.ndarray) -> np.ndarray:
     miss = np.abs(length[..., None] - SPOTS).min(-1)
     score = np.where(miss < 0.2, 2.0, np.where(miss < 0.45, 1.4, np.where(miss < 0.8, 0.0, -1.0)))
+    score = np.where(score > 0, score * rarity, score)
     score = np.where(length < 4.5, -3.0, score)
     # Anything longer needs real evidence, not just a fade at either end.
     return score - np.where(length > 125, 3.0, 0) - 0.01 * np.maximum(length - 125, 0)
@@ -363,7 +379,8 @@ def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray) -> np.ndarr
 def _search(junctions: list[Junction], evidence: np.ndarray, logo: np.ndarray, bonus: np.ndarray):
     """The best set of breaks. Returns [(first junction, last junction, gain, inner junctions)]."""
     times = np.array([j.time for j in junctions])
-    strength = np.array([j.strength for j in junctions])
+    rarity = np.array([j.rarity for j in junctions])
+    strength = np.array([j.strength for j in junctions]) * rarity
     edge = np.array([j.strength < 0 for j in junctions])  # start and end of the file
     n = len(times)
     grid = np.concatenate([[0.0], np.cumsum(evidence)])
@@ -384,9 +401,10 @@ def _search(junctions: list[Junction], evidence: np.ndarray, logo: np.ndarray, b
         k = np.arange(lo, j)
         length = times[j] - times[k]
         said = _logo_score(off[j] - off[k], on[j] - on[k], length) - (total[j] - total[k])
-        spot = _spot_score(length) + said - (skipped[j] - skipped[k + 1])
+        spot = _spot_score(length, np.minimum(rarity[j], rarity[k])) + said - (skipped[j] - skipped[k + 1])
         partial = edge[k] | edge[j]  # an advert cut off by the edge of the file can have any length
-        spot = np.where(partial & (length < 125), np.maximum(spot, said), spot)
+        # but something other than its position has to say that it is one.
+        spot = np.where(partial & (length < 125), np.maximum(spot, said - np.where(said < 1, 5.0, 0)), spot)
         begin = np.searchsorted(times, times[j] - MAX_BREAK)
         table = chain[begin:j, lo:j] + inner[k] + spot
         start_here = (k >= begin)
@@ -446,6 +464,7 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     looks = _looks(f, seconds)
     moments = find_junctions(f)
     moments = sorted(moments + _switches(f, looks, moments), key=lambda j: j.time)
+    _rate_rarity(moments)
     nodes = [Junction(0.0, 0.0, -1.0)] + [j for j in moments if 0.2 < j.time < f.duration - 0.2] + [
         Junction(f.duration, f.duration, -1.0)]
 

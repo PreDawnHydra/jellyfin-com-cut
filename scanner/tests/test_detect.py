@@ -57,6 +57,15 @@ def test_break_without_fades_is_found_from_the_logo():
     assert close(breaks(detect(tape.features())), [(300, 420)], slack=1.5)
 
 
+def test_a_studio_that_goes_quiet_at_every_cut():
+    # Microphones that switch off between speakers: silence at a cut, every few seconds.
+    f = Tape(3, logo=False).show(400, shot=3.1).ads(30, 30, 15, 45).show(400, shot=3.1).features()
+    for t in np.flatnonzero(f.change > 35) / RATE:
+        if not 398 < t < 521:
+            f.level[int((t - 0.08) * 100) : int((t + 0.08) * 100)] = -70
+    assert close(breaks(detect(f)), [(400, 520)])
+
+
 def test_one_very_long_advert():
     tape = Tape().show(500).ads(182, shot=9).show(500)
     assert close(breaks(detect(tape.features())), [(500, 682)])
