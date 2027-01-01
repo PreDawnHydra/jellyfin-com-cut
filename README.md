@@ -106,6 +106,8 @@ Graphite and Silver. Menu, Keyboard shortcuts lists all keys.
 | Reviewed | Confirmed or changed by you. Later analyses do not change it |
 | Breaks deleted | The breaks were removed from the file |
 
+With **Skip breaks** on, playback passes over every break, as Jellyfin does. Turn it off to play the breaks.
+
 On a phone the interface is reduced to the library, playback and switching breaks on and off.
 
 ### Users

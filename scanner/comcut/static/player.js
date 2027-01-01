@@ -18,7 +18,8 @@ export class Player extends EventTarget {
     this.holes = []; // stretches without pictures, such as lost signal: [start, end, whether the start is exact]
     this.skipping = true;
     this.turn = 0;
-    this.origin = 0; // where playback was last put by hand: a break is only skipped when played into
+    this.over = false; // played to the end, and not moved since
+    this.held = false; // while the playhead is dragged, it stays under the pointer, in breaks as well
     video.disableRemotePlayback = true;
     video.addEventListener("seeked", () => { if (this.covered(video.currentTime)) this.emit("picture"); });
     for (const name of ["play", "pause"]) video.addEventListener(name, () => this.emit("state"));
@@ -32,7 +33,8 @@ export class Player extends EventTarget {
     this.close();
     this.id = id;
     this.duration = duration;
-    this.origin = this.want = 0;
+    this.want = 0;
+    this.over = false;
     this.holes = [];
     const source = new Source();
     this.source = source;
@@ -75,15 +77,24 @@ export class Player extends EventTarget {
 
   loadedTo(t) { return this.ranges().find(([a, b]) => t >= a - 0.1 && t < b)?.[1] ?? t; }
 
-  /** What playback passes over on its way from `t`: breaks it runs into, and stretches without pictures. */
-  jumps(t) { return [...this.holes, ...(this.skipping ? this.skips.filter(([a]) => a > t + 0.1) : [])]; }
+  /** The breaks that are not played. */
+  get breaks() { return this.skipping ? this.skips : []; }
+
+  /** Where playback goes on from `t`: right there, or after the breaks it is in. */
+  past(t, early = 0.08) {
+    for (;;) {
+      const skip = this.breaks.find(([a, b]) => t >= a - early && t < b - 0.05);
+      if (!skip) return t;
+      t = skip[1];
+    }
+  }
 
   /** Seconds that will play from `t` on without loading more. */
   ahead(t) {
-    const jumps = this.jumps(this.origin).sort((x, y) => x[0] - y[0]);
+    const jumps = [...this.holes, ...this.breaks].sort((x, y) => x[0] - y[0]);
     let sum = 0;
     for (;;) {
-      const end = this.loadedTo(t), jump = jumps.find(([from, to]) => to > t + 0.05 && from > t - 0.5 && from < end + 0.5);
+      const end = this.loadedTo(t), jump = jumps.find(([from, to]) => to > t + 0.05 && from < end + 0.5);
       if (!jump) return sum + end - t;
       sum += Math.max(0, Math.min(jump[0], end) - t);
       t = jump[1];
@@ -104,54 +115,60 @@ export class Player extends EventTarget {
     const text = JSON.stringify(skips);
     if (text === JSON.stringify(this.skips)) return;
     this.skips = skips;
+    this.over = false;
     if (this.loading) this.load(this.time);
   }
 
   setSkipping(on) {
     this.skipping = on;
-    this.origin = this.time;
+    this.over = false;
     if (this.loading) this.load(this.time);
   }
 
   seek(t) {
-    t = Math.max(0, Math.min(t, this.duration - 0.1));
-    this.origin = t;
-    this.move(t);
+    this.over = false;
+    this.move(Math.max(0, Math.min(t, this.duration - 0.1)), true);
   }
 
-  move(t) {
+  /** `anew`: loading has to start over from there, because it was on its way somewhere else. */
+  move(t, anew = false) {
     this.want = t;
     this.failed = false;
     if (!this.source) return;
     if (this.source.readyState === "open") this.video.currentTime = t;
     else this.ready.then(() => { this.video.currentTime = this.want; });
-    if (!this.covered(t) || !this.loading) this.load(t);
+    if (anew || !this.covered(t) || !this.loading) this.load(t);
   }
 
   async play() {
-    const last = this.holes.find(([, b, exact]) => exact && b > this.duration - 0.5)?.[0] ?? this.duration;
-    if (this.time >= last - 0.3) this.seek(0);
-    const t = this.origin = this.time; // inside a break, pressing play plays the break
-    if (!this.loading || this.skips.some(([a, b]) => t >= a - 0.1 && t < b)) this.load(t);
+    const now = this.time, t = this.past(this.over || now >= this.duration - 0.3 ? 0 : now); // after the end, start over
+    if (t >= this.duration - 0.5) return this.emit("nothing");
+    this.over = false;
+    if (t !== now) this.move(t, true);
+    else if (!this.loading) this.load(t);
     try { await this.video.play(); } catch { /* paused again before it started */ }
   }
 
   pause() { this.video.pause(); }
+
+  end() {
+    this.over = true;
+    this.pause();
+  }
 
   tick() {
     if (!this.source || this.source.readyState === "closed") return;
     const t = this.time, stuck = this.stuck(t), early = stuck > 0.5 ? 1 : 0.08; // it may run dry just before the spot
     const hole = this.holes.find(([a, b]) => t >= a - early && t < b);
     if (hole && hole[1] > this.duration - 0.5) { // the pictures end before the recording does
-      this.pause();
+      this.end();
       if (!this.covered(t)) this.move(Math.max(0, hole[0] - (hole[2] ? 0.1 : 2)));
     } else if (hole && !this.covered(hole[1] - 0.1)) this.move(hole[1] + 0.01);
-    else if (!this.video.paused && !this.video.seeking) {
-      const skip = this.skipping && this.skips.find(([a, b]) => a > this.origin + 0.1 && t >= a - early && t < b);
-      if (skip) {
-        if (skip[1] >= this.duration - 0.5) this.pause();
-        else { this.origin = skip[1]; this.move(skip[1]); }
-      } else if (t >= this.duration - (stuck > 0.5 ? 1.5 : 0.2)) this.pause();
+    else if (!this.video.paused && !this.held && this.past(t, early) > t) {
+      const next = this.past(t, early);
+      if (next >= this.duration - 0.5) this.end(); else this.move(next);
+    } else if (!this.video.paused && !this.video.seeking) {
+      if (t >= this.duration - (stuck > 0.5 ? 1.5 : 0.2)) this.end();
       else if (!this.covered(t) && !this.loading) this.load(t);
       else if (stuck > 4 && this.loadedTo(t) > t + 1) this.video.currentTime = t + 0.1; // loaded and still not playing
     }
@@ -186,6 +203,8 @@ export class Player extends EventTarget {
     }
   }
 
+  get enough() { return this.ahead(this.time) > (this.video.paused ? AHEAD_PAUSED : AHEAD); }
+
   load(t) {
     const turn = ++this.turn;
     this.request?.abort();
@@ -199,13 +218,15 @@ export class Player extends EventTarget {
     const current = () => turn === this.turn;
     let at = from, misses = 0;
     await this.ready;
+    if (this.covered(from)) await sleep(150); // dragging asks for a new start many times a second
     while (current() && at < this.duration - 0.1) {
       const loaded = this.loadedTo(at);
       if (loaded - at > 0.2) { at = loaded; continue; }
-      const breaks = this.skipping ? this.skips.filter(([a]) => a > from + 0.1) : [];
+      // Inside a break, load the picture that was asked for, and then what follows the break.
+      const breaks = this.breaks.map(([a, b]) => [from > a && from < b ? from : a, b]);
       const inside = this.holes.find(([a, b]) => at >= a - 0.25 && at < b - 0.05) ?? breaks.find(([a, b]) => at >= a + LEAD - 0.5 && at < b - 0.05);
       if (inside) { at = inside[1]; continue; }
-      if (this.ahead(this.time) > (this.video.paused ? AHEAD_PAUSED : AHEAD)) { await sleep(300); continue; }
+      if (at > from && this.enough) { await sleep(300); continue; }
       const to = Math.min(...breaks.filter(([a, b]) => b > at + 0.05).map(([a, b]) => Math.min(a + LEAD, b)).filter((end) => end > at), this.duration);
       const whole = await this.fetch(current, at, to);
       if (!current()) return;
@@ -244,7 +265,7 @@ export class Player extends EventTarget {
         }
         await this.append(value);
         follow();
-        while (current() && this.ahead(this.time) > (this.video.paused ? AHEAD_PAUSED : AHEAD)) await sleep(300);
+        while (current() && edge > at + 1 && this.enough) await sleep(300);
         const old = this.time - BEHIND;
         if (this.ranges()[0]?.[0] < old - 30) await this.change((b) => b.remove(0, old));
       }

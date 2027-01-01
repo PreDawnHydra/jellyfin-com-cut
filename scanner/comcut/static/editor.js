@@ -133,6 +133,7 @@ export class Editor {
     this.player.addEventListener("picture", () => { this.still.hidden = true; });
     this.player.addEventListener("state", () => this.drawPlay());
     this.player.addEventListener("failed", () => toast("Video playback failed.", true));
+    this.player.addEventListener("nothing", () => toast("Only breaks from here on. Turn off Skip breaks to play them."));
     this.line.addEventListener("seek", (e) => this.seek(e.detail.t, e.detail.done));
     this.line.addEventListener("select", (e) => this.select(e.detail));
     this.line.addEventListener("grab", () => { this.before = JSON.stringify(this.breaks); });
@@ -294,7 +295,7 @@ export class Editor {
   seek(t, done) {
     t = Math.max(0, Math.min(t, this.record.duration - 0.1));
     this.position = t;
-    this.scrubbing = !done;
+    this.scrubbing = this.player.held = !done;
     this.line.setTime(t);
     this.now.textContent = clock(t, 2);
     clearTimeout(this.settle);

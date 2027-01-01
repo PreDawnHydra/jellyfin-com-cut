@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.1
+
+- With Skip breaks on, the editor no longer plays a break when playback starts inside it. This affected every
+  recording that begins with the end of the previous program.
+- At the last break, pressing play starts over from the beginning.
+
+Only the scanner changed. The plugin is the same as in 0.5.0.
+
 ## 0.5.0
 
 New web interface, user accounts, and deleting breaks from recordings. (0.4.0 was not published.)
