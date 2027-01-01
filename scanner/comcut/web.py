@@ -1,58 +1,25 @@
-"""The review page and the small API the Jellyfin plugin talks to."""
+"""The web interface and the small API the Jellyfin plugin talks to."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
-import subprocess
-import threading
-from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__
-from .library import Library, series_of, title_of
+from . import __version__, export
+from .library import Library, describe, title_of
+from .media import MediaError
+from .player import Busy, film_info, sound_levels
 from .service import Service
 
 log = logging.getLogger("comcut.web")
 _STATIC = Path(__file__).parent / "static"
 _MAX_BODY = 256 * 1024
-
-
-class Frames:
-    """Still pictures from recordings, made on request and remembered for a while."""
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-        self.cache: OrderedDict[tuple, bytes] = OrderedDict()
-        self.lock = threading.Lock()
-        self.slots = threading.Semaphore(2)
-
-    def get(self, row, t: float) -> bytes | None:
-        key = (row["id"], row["mtime"], round(t, 2))
-        with self.lock:
-            if key in self.cache:
-                self.cache.move_to_end(key)
-                return self.cache[key]
-        with self.slots:
-            # Jumping into broadcast video can land a little late, so jump early and play up to the spot.
-            early = max(t - 4, 0)
-            try:
-                picture = subprocess.run(
-                    ["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{early:.3f}", "-i", str(self.folder / row["path"]), "-ss", f"{t - early:.3f}",
-                     "-frames:v", "1", "-an", "-vf", "scale=240:-2:flags=area,setsar=1", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "-"],
-                    capture_output=True, timeout=30, check=False).stdout
-            except subprocess.TimeoutExpired:
-                return None
-        if not picture:
-            return None
-        with self.lock:
-            self.cache[key] = picture
-            while len(self.cache) > 400:
-                self.cache.popitem(last=False)
-        return picture
+_KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 
 
 def find_by_path(library: Library, path: str, size: int = 0):
@@ -92,18 +59,27 @@ def merged(breaks: list[dict]) -> list[dict]:
 
 
 def make_server(address: tuple[str, int], library: Library, service: Service) -> ThreadingHTTPServer:
-    frames = Frames(service.folder)
+    player = service.player
+
+    def still(breaks: list[dict], duration: float | None) -> float | None:
+        """A moment that stands for the recording: the middle of its longest part without a break."""
+        parts = export.keep(breaks, duration or 0)
+        a, b = max(parts, key=lambda p: p[1] - p[0], default=(0, duration or 0))
+        return round((a + b) / 2, 1) if duration else None
 
     def summary(row) -> dict:
         breaks = library.breaks_of(row)
-        offered = library.published(row) if row["automatic"] else []
-        commercials = [b for b in breaks if b["kind"] == "commercial"]
+        offered = library.published(row)
+        commercials = [b for b in offered if b["kind"] == "commercial"]
         return {
-            "id": row["id"], "title": title_of(row["path"]), "series": series_of(row["path"]), "path": row["path"],
+            "id": row["id"], "title": title_of(row["path"]), **describe(row["path"]), "path": row["path"],
             "status": row["status"], "error": row["error"], "duration": row["duration"], "recorded": row["mtime"],
             "corrected": row["corrected"] is not None, "breaks": len(commercials),
             "seconds": round(sum(b["end"] - b["start"] for b in commercials), 1),
-            "doubtful": len(breaks) - len(offered),
+            "doubtful": len(breaks) - len(offered), "still": still(breaks, row["duration"]),
+            "marks": [[round(b["start"]), round(b["end"]), b["kind"], b in offered] for b in breaks],
+            "edited": json.loads(row["edited"]) if row["edited"] else None, "edit": service.edits.get(row["id"]),
+            "analyzing": bool(service.current and service.current["id"] == row["id"] and service.current["task"] == "analysis"),
         }
 
     class Handler(BaseHTTPRequestHandler):
@@ -122,7 +98,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Content-Security-Policy",
-                             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:")
+                             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:")
             if status >= 400 and self.command not in ("GET", "HEAD"):
                 self.send_header("Connection", "close")  # what was sent along may still be unread
             self.end_headers()
@@ -138,7 +114,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         def recording(self, rid: str):
             row = library.get(int(rid))
             if row is None:
-                self.error(404, "no such recording")
+                self.error(404, "Recording not found")
             return row
 
         def route(self, method: str) -> None:
@@ -157,21 +133,21 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
                         return self.error(400, str(exc))
                     except Exception:
                         log.exception("%s %s failed", method, url.path)
-                        return self.error(500, "something went wrong")
+                        return self.error(500, "Internal error")
             return self.error(404, "not found")
 
         def body(self):
             if self.headers.get("Transfer-Encoding"):
-                raise ValueError("send the data with a Content-Length")
+                raise ValueError("Content-Length required")
             length = int(self.headers.get("Content-Length") or 0)
             if length > _MAX_BODY:
                 self.close_connection = True
-                raise ValueError("too much data")
+                raise ValueError("Request too large")
             data = self.rfile.read(length)
             try:
                 return json.loads(data or b"null")
             except json.JSONDecodeError:
-                raise ValueError("not valid JSON") from None
+                raise ValueError("Invalid JSON") from None
 
         def do_GET(self):
             self.route("GET")
@@ -189,13 +165,11 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
 
         # --- pages ---
 
-        def page(self, name: str = "", *, query):
-            files = {"": ("index.html", "text/html; charset=utf-8"), "app.js": ("app.js", "text/javascript; charset=utf-8"),
-                     "style.css": ("style.css", "text/css; charset=utf-8")}
-            if name not in files:
-                return self.error(404, "not found")
-            file, kind = files[name]
-            return self.send(200, (_STATIC / file).read_bytes(), kind)
+        def page(self, name: str = "index.html", *, query):
+            file = _STATIC / name
+            if file.suffix not in _KINDS or not file.is_file():
+                return self.error(404, "Not found")
+            return self.send(200, file.read_bytes(), _KINDS[file.suffix], "no-cache")
 
         def status(self, *, query):
             rows = library.all()
@@ -206,6 +180,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
                 "recordings": sum(r["status"] != "missing" for r in rows), "failed": sum(r["status"] == "failed" for r in rows),
                 "waiting": sum(r["status"] == "waiting" for r in rows), "current": now,
                 "min_confidence": library.settings.min_confidence, "notices": library.notices(),
+                "folder": str(service.folder), "editable": os.access(service.folder, os.W_OK),
             })
 
         def listing(self, *, query):
@@ -217,11 +192,19 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             extra = json.loads(row["extra"] or "{}")
             extra.pop("profile", None)
             self.json({**summary(row), "list": library.breaks_of(row), "automatic": json.loads(row["automatic"] or "[]"),
-                       "min_confidence": library.settings.min_confidence, **{k: extra.get(k) for k in ("curve", "step", "gaps", "junctions")}})
+                       "min_confidence": library.settings.min_confidence, **{k: extra.get(k) for k in ("curve", "step", "gaps", "junctions")},
+                       "obstacle": export.obstacle(service.folder, row["path"]), "sound": library.features_file(row["id"]).is_file()})
+
+        def free(self, row) -> bool:
+            """Nothing may change while the file is being edited."""
+            if (service.edits.get(row["id"]) or {}).get("state") in ("queued", "writing", "verifying"):
+                self.error(409, "Breaks are being deleted from this recording.")
+                return False
+            return True
 
         def save(self, rid, *, query):
             breaks = self.body()
-            if (row := self.recording(rid)) is None:
+            if (row := self.recording(rid)) is None or not self.free(row):
                 return
             library.correct(row["id"], breaks)
             service.second_look.update(library.linked(row["id"]))
@@ -229,29 +212,112 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.json({"ok": True})
 
         def undo(self, rid, *, query):
-            if (row := self.recording(rid)) is None:
+            if (row := self.recording(rid)) is None or not self.free(row):
                 return
             library.correct(row["id"], None)
             self.json({"ok": True})
 
         def rescan(self, rid, *, query):
             options = self.body() or {}
-            if (row := self.recording(rid)) is None:
+            if (row := self.recording(rid)) is None or not self.free(row):
                 return
             library.requeue(row["id"], bool(isinstance(options, dict) and options.get("decode")))
             service.wake.set()
             self.json({"ok": True})
 
-        def frame(self, rid, *, query):
-            t = float(query.get("t", "0"))
+        def delete_breaks(self, rid, *, query):
+            """Remove the breaks from the file for good. Only what a person reviewed, and only what they were shown."""
+            told = self.body()
+            if (row := self.recording(rid)) is None or not self.free(row):
+                return
+            if row["corrected"] is None:
+                return self.error(409, "The recording has not been reviewed.")
+            breaks = library.published(row)
+            shown = told.get("breaks") if isinstance(told, dict) else None
+            if not breaks or shown != [[b["start"], b["end"]] for b in breaks]:
+                return self.error(409, "The breaks have changed. Reload the page.")
+            if reason := export.obstacle(service.folder, row["path"]):
+                return self.error(409, reason)
+            service.request_edit(row)
+            self.json({"ok": True}, 202)
+
+        def dismiss_edit(self, rid, *, query):
+            if (service.edits.get(int(rid)) or {}).get("state") == "failed":
+                del service.edits[int(rid)]
+            self.json({"ok": True})
+
+        @staticmethod
+        def moment(text: str) -> float:
+            t = float(text)
             if not 0 <= t < 1e6:
-                raise ValueError("bad time")
+                raise ValueError("Invalid time")
+            return t
+
+        def frame(self, rid, *, query):
+            t = self.moment(query.get("t", "0"))
             if (row := self.recording(rid)) is None:
                 return
-            picture = frames.get(row, t)
+            picture = player.frame(row, t, query.get("size", "small"))
             if picture is None:
-                return self.error(404, "no picture there")
+                return self.error(404, "No picture")
             self.send(200, picture, "image/jpeg", "private, max-age=86400")
+
+        def film(self, rid, *, query):
+            """Where to find the filmstrip, or that it is still being made."""
+            if (row := self.recording(rid)) is None:
+                return
+            file = player.film_file(row)
+            layout = film_info(file, row["duration"])
+            if layout is None and row["duration"] and file.name not in service.no_film and row["id"] not in service.wanted_films:
+                service.wanted_films.append(row["id"])
+                service.wake.set()
+            self.json({"ready": layout is not None, "failed": file.name in service.no_film, **(layout or {}), "file": f"film.jpg?v={file.stem}"})
+
+        def film_picture(self, rid, *, query):
+            if (row := self.recording(rid)) is None:
+                return
+            file = player.film_file(row)
+            if not file.is_file():
+                return self.error(404, "Not ready")
+            self.send(200, file.read_bytes(), "image/jpeg", "private, max-age=604800")
+
+        def sound(self, rid, *, query):
+            if (row := self.recording(rid)) is None:
+                return
+            try:
+                levels = sound_levels(library.features_file(row["id"]))
+            except (OSError, KeyError, ValueError):
+                return self.error(404, "No audio data")
+            self.send(200, levels, "application/octet-stream")
+
+        def video(self, rid, *, query):
+            """Playable video from `t` to `to`, converted as it is sent."""
+            start, stop = self.moment(query.get("t", "0")), self.moment(query.get("to", "0"))
+            if (row := self.recording(rid)) is None:
+                return
+            if stop <= start:
+                raise ValueError("Invalid time")
+            sent = False
+            try:
+                with player.stream(row, start, stop) as source:
+                    self.close_connection = True  # how long it gets is not known in advance
+                    while block := source.read1(1 << 16):
+                        if not sent:
+                            sent = True
+                            self.send_response(200)
+                            for name, value in (("Content-Type", "video/mp4"), ("Cache-Control", "no-store"), ("Connection", "close")):
+                                self.send_header(name, value)
+                            self.end_headers()
+                        self.wfile.write(block)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True  # the viewer jumped elsewhere or left
+                return
+            except Busy:
+                return self.error(503, "Too many videos are playing.")
+            except MediaError as exc:
+                return self.error(404, str(exc))
+            if not sent:
+                self.error(404, "No video")
 
         # --- for the plugin ---
 
@@ -279,9 +345,12 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
 
     H = Handler
     ROUTES = [(verb, re.compile(pattern), action) for verb, pattern, action in (
-        ("GET", r"/", H.page), ("GET", r"/(app\.js|style\.css)", H.page),
+        ("GET", r"/", H.page), ("GET", r"/([a-z]+\.(?:js|css|svg))", H.page),
         ("GET", r"/api/status", H.status), ("GET", r"/api/recordings", H.listing),
         ("GET", r"/api/recordings/(\d{1,12})", H.detail), ("GET", r"/api/recordings/(\d{1,12})/frame", H.frame),
+        ("GET", r"/api/recordings/(\d{1,12})/film", H.film), ("GET", r"/api/recordings/(\d{1,12})/film\.jpg", H.film_picture),
+        ("GET", r"/api/recordings/(\d{1,12})/sound", H.sound), ("GET", r"/api/recordings/(\d{1,12})/video", H.video),
+        ("POST", r"/api/recordings/(\d{1,12})/delete-breaks", H.delete_breaks), ("DELETE", r"/api/recordings/(\d{1,12})/delete-breaks", H.dismiss_edit),
         ("PUT", r"/api/recordings/(\d{1,12})/breaks", H.save), ("DELETE", r"/api/recordings/(\d{1,12})/breaks", H.undo),
         ("POST", r"/api/recordings/(\d{1,12})/rescan", H.rescan),
         ("GET", r"/api/segments", H.segments), ("GET", r"/api/changes", H.changes),

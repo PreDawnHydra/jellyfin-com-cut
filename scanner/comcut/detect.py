@@ -732,7 +732,7 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
         # Most likely show and adverts were mixed up. Better to ask than to skip the wrong half.
         for b in breaks:
             b.confidence = min(b.confidence, 0.5)
-            b.reasons.append("but most of this recording would be adverts")
+            b.reasons.append("Commercial time: Above expected range")
     if settings.mark_padding:
         breaks = _neighbours(breaks, f.duration, settings)
     return Result(breaks, moments, fixed + silent + seen + 0.2 * logo, counts)
@@ -756,27 +756,27 @@ def _explain(looks: _Looks, repeats, nodes, i, j, path, spots, quiet) -> list[st
     if looks.logo_weight > 0.3:
         part = looks.logo[span]
         if len(part) and (part < 0).mean() > 0.6:
-            notes.append(f"station logo missing {(part < 0).mean():.0%} of the time")
+            notes.append(f"Station logo: Absent {(part < 0).mean():.0%}")
     if quiet[span].mean() > 0.6:
-        notes.append("no captions")
+        notes.append("Captions: None")
     bins, _, _ = looks.table["picture shape"]
     seen = bins[bins >= 0]
     if len(seen):
         usual = np.bincount(seen).argmax()
         part = bins[span]
         if (part >= 0).any() and (part[part >= 0] != usual).mean() > 0.6:
-            notes.append("different picture shape")
+            notes.append("Aspect ratio: Changed")
     points = [a] + [nodes[k].time for k in path] + [b]
     lengths = np.diff(points)
     exact = int((np.abs(lengths[:, None] - spots).min(1) < 0.45).sum())
     if exact:
-        notes.append(f"{exact} of {len(lengths)} parts have an advert's exact length")
+        notes.append(f"Standard ad lengths: {exact} of {len(lengths)}")
     marks = [nodes[k] for k in (i, j) if nodes[k].strength >= 0]
     if marks and all(m.strength > 0.8 for m in marks):
-        notes.append("black and silent at both ends" if len(marks) == 2 else "black and silent at the edge")
+        notes.append("Black and silence: Both ends" if len(marks) == 2 else "Black and silence: One end")
     heard = sum(max(0.0, min(r.end, b) - max(r.start, a)) for r in repeats if r.weight < 0)
     if heard > 5:
-        notes.append(f"{heard:.0f} s of adverts heard in other recordings")
+        notes.append(f"Seen in other recordings: {heard:.0f} s")
     return notes
 
 
@@ -829,13 +829,13 @@ def _neighbours(breaks: list[Break], duration: float, settings: Settings) -> lis
         opening = next((b for b in out if b.start <= 1), None)
         if first and not opening and first.start <= settings.pre_padding + 10:
             out.insert(0, Break(0.0, first.start, first.confidence, "before",
-                                reasons=["ends before the scheduled start"]))
+                                reasons=["Schedule: Before start"]))
     if settings.post_padding > 0:
         over = duration - settings.post_padding
         for k, b in enumerate(out):
             if b.kind == "commercial" and b.start > duration / 2 and over - 10 <= b.end < duration - 1:
                 # Breaks inside the next programme do not matter any more.
                 out = out[: k + 1] + [Break(b.end, duration, b.confidence, "after",
-                                            reasons=["starts after the scheduled end"])]
+                                            reasons=["Schedule: After end"])]
                 break
     return out

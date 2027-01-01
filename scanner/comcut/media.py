@@ -61,10 +61,10 @@ def probe(path: str | os.PathLike) -> Probe:
     try:
         info = json.loads(out or "{}")
     except json.JSONDecodeError as exc:
-        raise MediaError(f"ffprobe gave no usable answer for {Path(path).name}") from exc
+        raise MediaError(f"Unreadable file: {Path(path).name}") from exc
     video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video" and s.get("width")), None)
     if video is None:
-        raise MediaError(f"no video stream in {Path(path).name}")
+        raise MediaError(f"No video stream in {Path(path).name}")
 
     def rate(text: str | None) -> float:
         num, _, den = (text or "0/1").partition("/")
@@ -279,7 +279,7 @@ def decode(path, info: Probe, on_video, on_logo, on_audio, threads: int = 0):
         wrap = 0.0 if whole or not len(v) else round((first - np.nanmedian(v[:30])) / _WRAP) * _WRAP
         parts.append((v + wrap - info.start, l + wrap - info.start, s + wrap - info.start, length, channels))
     if not parts or not sum(len(p[0]) for p in parts):
-        raise MediaError(f"ffmpeg decoded nothing from {Path(path).name}")
+        raise MediaError(f"No decodable video in {Path(path).name}")
     return tuple(np.concatenate([p[i] for p in parts]) for i in range(5))
 
 
