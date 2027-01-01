@@ -56,6 +56,20 @@ def call(base: str, method: str, path: str, body=None, headers=None):
     return json.loads(text) if text else True
 
 
+def administrator(base: str) -> dict:
+    """Create the first account of the scanner, and return what its requests need."""
+    try:
+        call(base, "GET", "/api/recordings")
+        raise RuntimeError("the scanner shows its recordings to strangers")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 401:
+            raise
+    body = json.dumps({"name": "check", "password": secrets.token_urlsafe(12)}).encode()
+    request = urllib.request.Request(f"{base}/api/setup", body, {"Content-Type": "application/json", "X-ComCut": "1"}, method="POST")
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        return {"X-ComCut": "1", "Cookie": reply.headers["Set-Cookie"].split(";")[0]}
+
+
 def address(container: str, port: int) -> str:
     return "http://" + docker("port", container, str(port)).splitlines()[0]
 
@@ -63,7 +77,8 @@ def address(container: str, port: int) -> str:
 def record(scanner: str, *options: str) -> None:
     """Make up a recording under /media."""
     docker("run", "--rm", *options, "--entrypoint", "sh", scanner, "-c",
-           f"mkdir -p '{SHOW.rpartition('/')[0]}' && ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=30000/1001 -f lavfi -i sine=300 -t 240 "
+           f"mkdir -p '{SHOW.rpartition('/')[0]}' && ffmpeg -v error -f lavfi -i \"testsrc2=s=320x180:r=30000/1001,eq=brightness='0.3*sin(t*1.7)*sin(t*0.31)':eval=frame\" "
+           "-f lavfi -i \"sine=300,volume='0.5+0.5*sin(t*2.3)*sin(t*0.7)':eval=frame\" -t 240 "
            f"-c:v mpeg2video -g 15 -b:v 800k -c:a ac3 '{SHOW}' && chmod -R a+rX /media/Recordings && touch -d '1 hour ago' '{SHOW}'")
 
 
@@ -74,7 +89,7 @@ def by_hand(image: str, scanner: str, plugin: str) -> str:
     docker("volume", "create", media)
     record(scanner, "--user", "0", "-v", f"{media}:/media")
     docker("run", "-d", "--name", cutter, "--network", NAME, "--network-alias", "comcut", "-p", "127.0.0.1::8099", "--user", "0",
-           "-e", "COMCUT_SETTLE=0", "-v", f"{media}:/media:ro", "-e", "COMCUT_RECORDINGS=/media/Recordings", scanner)
+           "-e", "COMCUT_SETTLE=0", "-v", f"{media}:/media", "-e", "COMCUT_RECORDINGS=/media/Recordings", scanner)
     docker("create", "--name", server, "--network", NAME, "-p", "127.0.0.1::8096", "-v", f"{media}:/media:ro", image)
     docker("cp", plugin, f"{server}:/tmp/plugin.dll")
     docker("start", server)
@@ -116,9 +131,11 @@ def install(ask, catalog: str) -> None:
 def check(image: str, scanner: str | None, plugin: str | None, catalog: str | None, folder: str) -> None:
     server = f"{NAME}-jellyfin"
     comcut = by_hand(image, scanner, plugin) if plugin else like_a_newcomer(image, scanner, catalog, folder)
-    row = wait("the analysis", 120, lambda: next((r for r in call(comcut, "GET", "/api/recordings") if r["status"] == "done"), None))
+    wait("the scanner", 60, lambda: call(comcut, "GET", "/api/status"))
+    us = administrator(comcut)
+    row = wait("the analysis", 120, lambda: next((r for r in call(comcut, "GET", "/api/recordings", headers=us) if r["status"] == "done"), None))
     print("The scanner has analysed the recording")
-    call(comcut, "PUT", f"/api/recordings/{row['id']}/breaks", [{"start": 60, "end": 120}], {"X-ComCut": "1"})
+    call(comcut, "PUT", f"/api/recordings/{row['id']}/breaks", [{"start": 60, "end": 120}], us)
 
     jellyfin = address(server, 8096)
     who = 'MediaBrowser Client="check", Device="check", DeviceId="check", Version="1"'
@@ -187,11 +204,21 @@ def check(image: str, scanner: str | None, plugin: str | None, catalog: str | No
     print("The break is offered to players")
     if ask("GET", "/ComCut/Status")["InLibrary"] != 1:
         raise RuntimeError("the recording is in a library, but the settings page says it is not")
-    call(comcut, "PUT", f"/api/recordings/{row['id']}/breaks", [{"start": 70, "end": 100}], {"X-ComCut": "1"})
+    call(comcut, "PUT", f"/api/recordings/{row['id']}/breaks", [{"start": 70, "end": 100}], us)
     wait("the update after a correction", 180, lambda: segments() == [("Commercial", 70, 100)])
     print("A correction arrives as well")
     wait("the padding set in Jellyfin", 90, lambda: call(comcut, "GET", "/api/status")["padding"] == {"pre": 60, "post": 180, "by_hand": False})
     print("The scanner knows the padding")
+
+    owner = lambda: docker("exec", server, "stat", "-c", "%u:%g %a", SHOW)
+    before = owner()
+    call(comcut, "POST", f"/api/recordings/{row['id']}/delete-breaks", {"breaks": [[70, 100]]}, us)
+    wait("the deletion", 120, lambda: (r := call(comcut, "GET", f"/api/recordings/{row['id']}", headers=us))["edited"] and not r["edit"])
+    if owner() != before:
+        raise RuntimeError(f"the file belonged to {before}, and now to {owner()}")
+    wait("the end of the markers", 180, lambda: segments() == [] or None)
+    wait("the new length", 120, lambda: 205 < ask("GET", f"/Items/{item['Id']}?fields=MediaSources")["RunTimeTicks"] / 1e7 < 213)
+    print("Deleted breaks are gone from Jellyfin, too")
 
 
 def main() -> None:

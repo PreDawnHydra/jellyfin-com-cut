@@ -1,23 +1,29 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="clear">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Com-Cut</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect y='11' width='32' height='10' rx='2' fill='%233d7a68'/%3E%3Crect x='11' y='11' width='9' height='10' fill='%23d9822b'/%3E%3C/svg%3E">
+<link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<header>
-  <h1>Com-Cut</h1>
-  <p id="status" role="status"></p>
-</header>
-<ul id="notices" aria-label="Notices" hidden></ul>
-<div id="layout">
-  <nav id="list" aria-label="Recordings"></nav>
-  <main id="main"><p class="empty">Choose a recording to see where its commercials are.</p></main>
+<div id="backdrop" aria-hidden="true"></div>
+<div id="app">
+  <header id="bar" class="glass">
+    <a class="brand" href="#/library" aria-label="Library">
+      <svg viewBox="0 0 26 16" aria-hidden="true"><rect y="3" width="8" height="10" rx="2"/><rect class="ad" x="10" y="3" width="6" height="10" rx="2"/><rect x="18" y="3" width="8" height="10" rx="2"/></svg>
+      <span>Com-Cut</span>
+    </a>
+    <nav id="crumbs" aria-label="Location"></nav>
+    <div id="actions"></div>
+    <div id="global"></div>
+  </header>
+  <p id="banner" role="alert" hidden></p>
+  <main id="view" tabindex="-1"></main>
 </div>
-<div id="toast" role="alert" hidden></div>
-<script src="app.js"></script>
+<div id="toast" role="status"></div>
 </body>
 </html>

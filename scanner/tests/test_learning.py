@@ -71,7 +71,7 @@ def test_a_learned_length_helps():
     plain, taught = detect(f), detect(f, lengths=[24.0])
     sure = [max((b.confidence for b in r.breaks if abs(b.start - 400) < 2), default=0) for r in (plain, taught)]
     assert sure[1] >= sure[0]
-    assert any("4 of 4 parts have an advert's exact length" in b.reasons for b in taught.breaks)
+    assert any("Standard ad lengths: 4 of 4" in b.reasons for b in taught.breaks)
 
 
 # --- the channel ---

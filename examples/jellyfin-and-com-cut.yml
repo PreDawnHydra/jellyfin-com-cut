@@ -21,12 +21,16 @@ services:
       - "8099:8099"
     volumes:
       # CHANGE THIS: the folder Jellyfin records to. Set the same one in Jellyfin under Live TV,
-      # where this example would be /media/recordings. "ro" means read-only.
-      - /path/to/media/recordings:/recordings:ro
+      # where this example would be /media/recordings.
+      - /path/to/media/recordings:/recordings
       - comcut-data:/data
+    # Deleting breaks replaces recording files, whoever owns them. To rule that out, write
+    # ":/recordings:ro" above and remove the lines "user" and "cap_add".
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     cpus: 2
     mem_limit: 1g
-    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
 volumes:

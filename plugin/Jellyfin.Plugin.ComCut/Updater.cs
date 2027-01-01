@@ -1,8 +1,11 @@
 using System.Net;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaSegments;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.LiveTv;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -19,6 +22,8 @@ public sealed class Updater(
     IMediaSegmentManager segments,
     Recordings recordings,
     IServerConfigurationManager configuration,
+    IProviderManager providers,
+    IFileSystem files,
     ILogger<Updater> logger) : BackgroundService
 {
     private static readonly TimeSpan _pause = TimeSpan.FromMinutes(1);
@@ -98,6 +103,7 @@ public sealed class Updater(
                 // Not forced: that would also wipe the markers of other plugins first.
                 await segments.RunSegmentPluginProviders(item, library.GetLibraryOptions(item), false, token).ConfigureAwait(false);
                 logger.LogInformation("Updated the commercials of {Name}", item.Name);
+                RefreshIfReplaced(item);
             }
 
             if (found.Contains(path) || DateTime.UtcNow - _notYetInLibrary[path] > TimeSpan.FromDays(2))
@@ -107,7 +113,23 @@ public sealed class Updater(
         }
     }
 
-    /// <summary>The minutes before and after a programme are set in Jellyfin, and the scanner needs to know them.</summary>
+    /// <summary>After breaks were deleted from the file, Jellyfin still has the old length, chapters and preview pictures.</summary>
+    private void RefreshIfReplaced(BaseItem item)
+    {
+        var file = new FileInfo(item.Path);
+        if (file.Exists && item.Size is > 0 && item.Size != file.Length)
+        {
+            var options = new MetadataRefreshOptions(new DirectoryService(files))
+            {
+                MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                RegenerateTrickplay = true,
+            };
+            providers.QueueRefresh(item.Id, options, RefreshPriority.High);
+            logger.LogInformation("The file of {Name} has changed, refreshing it", item.Name);
+        }
+    }
+
+    /// <summary>The minutes before and after a program are set in Jellyfin, and the scanner needs to know them.</summary>
     private async Task TellPadding(Padding? known, CancellationToken token)
     {
         if (known is { ByHand: true })

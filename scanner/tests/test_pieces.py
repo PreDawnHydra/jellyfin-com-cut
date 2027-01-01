@@ -12,9 +12,10 @@ from helpers import Tape
 
 from comcut import fingerprint, media
 from comcut.__main__ import main
+from comcut.accounts import Accounts
 from comcut.detect import Settings
 from comcut.export import keep
-from comcut.library import Library, clean_breaks, series_of
+from comcut.library import MANUAL, Library, clean_breaks, describe, series_of
 from comcut.service import Service
 from comcut.web import find_by_path, make_server, merged
 
@@ -83,6 +84,35 @@ def test_series_name():
     assert series_of("Shows/The Show/Season 3/Episode.ts") == "The Show"
     assert series_of("Movies/Film (1999)/Film.ts") == "Film (1999)"
     assert series_of("Episode.ts") == "Episode"
+
+
+@pytest.mark.parametrize("path, expected", [
+    ("Shows/A Show/Season 2/A Show S02E08 Mr. X Meets Y.ts", ("Shows", "A Show", 2, 8, "Mr. X Meets Y")),
+    ("Shows/A Show/A Show 2026_12_30_18_00_00.ts", ("Shows", "A Show", None, None, "")),
+    ("Series/A Show/Season 1/A Show S01E02.ts", ("Shows", "A Show", 1, 2, "")),
+    ("A Show/Season 1/A Show S01E02 - Title.ts", ("Shows", "A Show", 1, 2, "Title")),
+    ("Movies/Film (1999)/Film (1999).ts", ("Movies", "Film (1999)", None, None, "")),
+    ("Other/Evening News/Evening News.ts", ("Other", "Evening News", None, None, "")),
+    ("Loose file.ts", ("Other", "Loose file", None, None, "")),
+])
+def test_where_a_recording_belongs(path, expected):
+    assert tuple(describe(path).values()) == expected
+
+
+def test_results_of_older_versions_get_the_new_wording(setup):
+    library, _, _ = setup
+    rid = library.all()[0]["id"]
+    old = [{"start": 1.0, "end": 9.0, "kind": "commercial", "confidence": 0.9, "spots": [], "reasons": [
+        "station logo missing 94% of the time", "no captions", "3 of 4 parts have an advert's exact length", "42 s of adverts heard in other recordings"]}]
+    library.db.execute("UPDATE recordings SET automatic = ?, corrected = ? WHERE id = ?",
+                       (json.dumps(old), json.dumps([{**old[0], "reasons": ["set by you"]}]), rid))
+    library.db.execute("ALTER TABLE recordings RENAME COLUMN edited TO unused")
+    library.db.commit()
+    again = Library(library.data, Settings())
+    row = again.get(rid)
+    assert json.loads(row["automatic"])[0]["reasons"] == ["Station logo: Absent 94%", "Captions: None", "Standard ad lengths: 3 of 4", "Seen in other recordings: 42 s"]
+    assert json.loads(row["corrected"])[0]["reasons"] == [MANUAL]
+    again.close()
 
 
 def test_clean_breaks():
@@ -224,7 +254,7 @@ def test_no_permission_is_explained(setup):
     film.chmod(0)
     row = next(r for r in library.all() if "Film" in r["path"])
     service.analyse(row)
-    assert library.get(row["id"])["status"] == "failed" and "may not read" in library.get(row["id"])["error"]
+    assert library.get(row["id"])["status"] == "failed" and "No read permission" in library.get(row["id"])["error"]
 
 
 def test_a_data_folder_that_cannot_be_written_is_explained(tmp_path, monkeypatch):
@@ -248,12 +278,14 @@ def test_path_matching(setup):
 @pytest.fixture
 def web(setup):
     library, service, folder = setup
-    server = make_server(("127.0.0.1", 0), library, service)
+    accounts = Accounts(library.data)
+    server = make_server(("127.0.0.1", 0), library, service, accounts)
+    cookie = f"comcut_session={accounts.begin(accounts.first('boss', 'long enough')['id'])}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(path, method="GET", body=None, headers=None, raw=False):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", method=method,
-                                         data=None if body is None else json.dumps(body).encode(), headers=headers or {})
+                                         data=None if body is None else json.dumps(body).encode(), headers={"Cookie": cookie, **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=10) as reply:
                 data = reply.read()
@@ -264,6 +296,7 @@ def web(setup):
     yield library, call
     server.shutdown()
     server.server_close()
+    accounts.close()
 
 
 def test_api(web):
@@ -298,7 +331,7 @@ def test_api(web):
     assert call("/api/segments?path=/media/nothing.ts")[1] == {"known": False, "ready": False, "segments": []}
 
 
-@pytest.mark.parametrize("path", ["/../comcut.db", "/static/app.js", "/api/recordings/999", "/api/recordings/1/frame?t=nan", "/api/changes?since=x"])
+@pytest.mark.parametrize("path", ["/../comcut.db", "/static/app.js", "/api/recordings/999", "/api/recordings/1/frame?t=nan", "/api/recordings/1/frame?t=1&size=huge", "/api/recordings/1/video?t=9&to=3", "/secret.js", "/api/changes?since=x"])
 def test_api_refuses(web, path):
     assert web[1](path)[0] in (400, 404)
 

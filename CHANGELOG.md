@@ -1,5 +1,24 @@
 # Changes
 
+## 0.5.0
+
+New web interface, user accounts, and deleting breaks from recordings. (0.4.0 was not published.)
+
+- Library by category, show and season, with search, status filters, pictures and a timeline per recording.
+- Editor with playback. Breaks are skipped as they would be in Jellyfin. Timeline with filmstrip, sound and
+  detection signal, zoom, scrubbing, trimming, splitting, snapping to detected cuts, undo and redo.
+- Users sign in, as administrator, editor or viewer. **After the update, open the web interface and create the
+  administrator account.**
+- Administrators can delete reviewed breaks from the recording file. The new file is verified before it
+  replaces the original. This needs write access to the recordings, which the sample compose file now gives.
+  Existing installations keep the access they have: to allow it, take over the lines `volumes`, `user` and
+  `cap_add`.
+- Three themes: Clear, Graphite and Silver. A simpler layout for phones.
+- Shorter, consistent terms in the web interface, the alerts and the plugin's settings page.
+- The plugin has Jellyfin update the length of a recording after its file changed.
+
+Detection is unchanged. Update the scanner and the plugin together.
+
 ## 0.3.0
 
 Setting up is much easier.

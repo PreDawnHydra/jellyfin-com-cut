@@ -1,313 +1,205 @@
-"use strict";
+// Starts everything: the address, the header, and what the scanner reports.
 
-const $ = (id) => document.getElementById(id);
-const SVG = "http://www.w3.org/2000/svg";
-let open = null; // the recording on screen, with the edited breaks in open.edit
-let listing = [];
+import { changePassword, gate, may, ROLES, Users } from "./account.js";
+import { Editor, SHORTCUTS } from "./editor.js";
+import { $, button, call, el, icon, length, popover, store, toast, ask } from "./kit.js";
+import { Library } from "./library.js";
 
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (k === "class") node.className = v;
-    else if (k in node) node[k] = v;
-    else node.setAttribute(k, v);
-  }
-  node.append(...children.filter((c) => c));
-  return node;
-}
+const THEMES = [["clear", "Clear"], ["graphite", "Graphite"], ["silver", "Silver"]];
+const MONTH = 30 * 86400e3;
 
-function shape(tag, props, parent) {
-  const node = document.createElementNS(SVG, tag);
-  for (const [k, v] of Object.entries(props)) node.setAttribute(k, v);
-  parent.append(node);
-  return node;
-}
+const app = {
+  recordings: [], status: null, view: null, user: null,
 
-function clock(t, tenths = false) {
-  t = Math.max(0, tenths ? Math.round(t * 10) / 10 : Math.round(t));
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60);
-  const s = tenths ? (t % 60).toFixed(1).padStart(4, "0") : String(Math.floor(t % 60)).padStart(2, "0");
-  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
+  /** Whether the account allows what this role may do. The scanner checks it as well. */
+  may(role) { return may(this.user, role); },
 
-function span(seconds) {
-  return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
-}
-
-async function call(path, method = "GET", body) {
-  const options = { method, headers: {} };
-  if (method !== "GET") options.headers["X-ComCut"] = "1";
-  if (body !== undefined) {
-    options.headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(body);
-  }
-  const reply = await fetch(path, options);
-  const data = await reply.json();
-  if (!reply.ok) throw new Error(data.error || `error ${reply.status}`);
-  return data;
-}
-
-let toastTimer;
-function toast(text) {
-  $("toast").textContent = text;
-  $("toast").hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4000);
-}
-
-// --- the list ---
-
-function describe(r) {
-  if (r.status === "waiting") return "Waiting to be analysed";
-  if (r.status === "failed") return "Could not be analysed";
-  const found = r.breaks ? `${r.breaks} ${r.breaks === 1 ? "break" : "breaks"}, ${span(r.seconds)}` : "No breaks found";
-  if (r.corrected) return `${found} · checked by you`;
-  return r.doubtful ? `${found} · ${r.doubtful} doubtful` : found;
-}
-
-async function refresh() {
-  try {
-    const [status, rows] = await Promise.all([call("api/status"), call("api/recordings")]);
-    if (!status.folder_ok) $("status").textContent = status.folder_problem || "The recordings folder cannot be read at the moment.";
-    else if (status.current) $("status").textContent = `Analysing ${status.current.path.split("/").pop()}${status.waiting > 1 ? `, ${status.waiting - 1} more waiting` : ""}`;
-    else $("status").textContent = rows.length ? "Up to date" : "No recordings yet. Finished recordings appear here by themselves.";
-    if (JSON.stringify(rows) !== JSON.stringify(listing)) {
-      const before = open && listing.find((r) => r.id === open.id);
-      const after = open && rows.find((r) => r.id === open.id);
-      listing = rows;
-      drawList();
-      if (after && !open.dirty && JSON.stringify(before) !== JSON.stringify(after)) await show(open.id);
+  async enter() {
+    for (;;) {
+      try {
+        const { setup, user } = await call("session");
+        return user ?? await gate(setup);
+      } catch {
+        $("banner").hidden = false;
+        $("banner").textContent = "Scanner not responding. Reconnecting.";
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
-    drawNotices(status.notices); // after the list: its buttons lead there
-  } catch {
-    $("status").textContent = "Com-Cut is not answering. Trying again.";
-  }
-}
+  },
 
-// A notice that was put away stays away for a month in this browser.
-const month = 30 * 86400e3;
-function putAway() {
-  try {
-    return Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem("notices")) || {}).filter(([, t]) => Date.now() - t < month));
-  } catch {
-    return {};
-  }
-}
+  /** The session ended. What is on the screen stays, unless somebody else signs in. */
+  async reenter() {
+    if (!this.user) return;
+    const was = this.user;
+    this.user = null;
+    clearTimeout(this.timer);
+    const now = await this.enter();
+    if (now.id !== was.id || now.role !== was.role) return this.leave();
+    this.user = now;
+    this.refresh();
+  },
 
-let noticed = "";
-function drawNotices(all) {
-  const away = putAway();
-  const notices = all.filter((n) => !(n.key in away));
-  if (JSON.stringify(notices) === noticed) return;
-  noticed = JSON.stringify(notices);
-  $("notices").hidden = !notices.length;
-  $("notices").replaceChildren(...notices.map((n) => {
-    const known = n.recordings.find((id) => listing.some((r) => r.id === id));
-    return el("li", { class: n.kind === "lengths" ? "good" : "" }, el("span", {}, n.text),
-      known && el("button", { type: "button", onclick: () => pick(known) }, "Check"),
-      el("button", { type: "button", onclick: () => {
-        try { localStorage.setItem("notices", JSON.stringify({ ...putAway(), [n.key]: Date.now() })); } catch { return toast("This browser does not allow storing that."); }
-        drawNotices(all);
-      } }, "Got it"));
-  }));
-}
+  leave() {
+    if (this.view instanceof Editor && this.view.dirty) this.view.discard();
+    location.hash = "#/library";
+    location.reload();
+  },
 
-function drawList() {
-  const groups = new Map();
-  for (const r of listing) groups.set(r.series, [...(groups.get(r.series) || []), r]);
-  const held = document.activeElement?.dataset?.id;
-  $("list").replaceChildren(...[...groups].flatMap(([series, rows]) => [
-    el("h3", {}, series),
-    ...rows.map((r) => {
-      const b = el("button", { type: "button", onclick: () => pick(r.id) }, r.title, el("small", {}, describe(r)));
-      b.dataset.id = r.id;
-      b.setAttribute("aria-current", String(open?.id === r.id));
-      return b;
-    }),
-  ]));
-  if (held) $("list").querySelector(`[data-id="${held}"]`)?.focus();
-}
+  crumbs(list) {
+    document.body.classList.toggle("inside", list.length > 1);
+    $("crumbs").replaceChildren(...list.map(([text, href]) => (href ? el("a", { href }, text) : el("b", { "aria-current": "page", title: text }, text))));
+    document.title = list.length > 1 ? `${list.at(-1)[0]} – Com-Cut` : "Com-Cut";
+  },
 
-function pick(id) {
-  if (open?.dirty && !confirm("Leave without saving your changes?")) return;
-  location.hash = id;
-  show(id).catch((e) => toast(e.message));
-}
+  actions(list) { $("actions").replaceChildren(...list); },
 
-// --- one recording ---
+  /** The light behind the glass comes from the recording itself. */
+  backdrop(r) {
+    const source = r?.still != null && document.documentElement.dataset.theme !== "graphite" ? `api/recordings/${r.id}/frame?t=${r.still}&v=${Math.round(r.recorded)}` : "";
+    const box = $("backdrop");
+    this.behind = r;
+    if (box.dataset.source === source) return;
+    box.dataset.source = source;
+    const old = [...box.children];
+    const drop = () => setTimeout(() => old.forEach((n) => n.remove()), 900);
+    if (!source) { old.forEach((n) => n.classList.remove("on")); return drop(); }
+    const picture = el("img", { alt: "", src: source });
+    picture.decode().then(() => { box.append(picture); requestAnimationFrame(() => picture.classList.add("on")); old.forEach((n) => n.classList.remove("on")); drop(); }).catch(() => {});
+  },
 
-async function show(id) {
-  const data = await call(`api/recordings/${id}`);
-  const breaks = data.list.map((b) => ({ ...b, on: data.corrected || b.confidence >= data.min_confidence }));
-  open = { ...data, edit: breaks, dirty: false };
-  drawList();
-  draw();
-}
+  async refresh() {
+    clearTimeout(this.timer);
+    if (!this.user) return;
+    try {
+      const [status, recordings] = await Promise.all([call("status"), call("recordings")]);
+      this.status = status;
+      this.recordings = recordings;
+      this.offline = false;
+      await this.view?.update();
+    } catch (e) {
+      if (!(e instanceof TypeError) && !(e instanceof SyntaxError)) console.error(e);
+      this.offline = true;
+    }
+    if (!this.user) return;
+    this.header();
+    const active = this.status?.current?.task === "edit" || this.recordings.some((r) => r.edit?.state === "queued");
+    this.timer = setTimeout(() => this.refresh(), active ? 1500 : 5000);
+  },
 
-// What the pictures on either side of an edge should show.
-const sides = {
-  commercial: [["Before: the show", "After: commercials"], ["Before: commercials", "After: the show"]],
-  before: [["", ""], ["Before: previous programme", "After: not the show yet"]],
-  after: [["Before: the show is over", "After: next programme"], ["", ""]],
+  // --- header ---
+
+  header() {
+    const s = this.status, now = s?.current, waiting = s?.waiting ?? 0;
+    const problem = this.offline ? "Scanner not responding. Reconnecting." : s && !s.folder_ok ? s.folder_problem : "";
+    $("banner").hidden = !problem;
+    if ($("banner").textContent !== problem) $("banner").textContent = problem;
+    const name = now && this.recordings.find((r) => r.id === now.id)?.title;
+    const text = this.offline ? "Offline" : now ? (now.task === "edit" ? "Deleting breaks" : "Analyzing") : waiting ? `${waiting} queued` : "Idle";
+    this.stateButton.replaceChildren(el("i", { class: problem ? "dot bad" : now ? "dot busy" : "dot" }), el("span", {}, text));
+    this.stateButton.title = name ? `${text}: ${name}` : "Scanner status";
+    const alerts = this.alerts();
+    this.alertButton.replaceChildren(icon("bell"), alerts.length ? el("em", {}, String(alerts.length)) : "");
+    this.alertButton.setAttribute("aria-label", alerts.length ? `Alerts: ${alerts.length}` : "Alerts");
+    for (const p of this.panels) p.redraw();
+  },
+
+  away() { return Object.fromEntries(Object.entries(store.get("notices", {})).filter(([, t]) => Date.now() - t < MONTH)); },
+  alerts() { const away = this.away(); return (this.status?.notices ?? []).filter((n) => !(n.key in away)); },
+
+  buildHeader() {
+    this.stateButton = button("Connecting", null, { kind: "quiet state" });
+    this.alertButton = button("", null, { icon: "bell", label: "Alerts", kind: "quiet alerts" });
+    this.menuButton = button("", null, { icon: "menu", label: "Menu", kind: "quiet" });
+    $("global").append(this.stateButton, this.alertButton, this.menuButton);
+    const row = (k, v) => [el("dt", {}, k), el("dd", {}, v)];
+    const state = popover(this.stateButton, () => {
+      const s = this.status;
+      if (!s) return el("p", { class: "soft" }, "Scanner not responding.");
+      const now = s.current && this.recordings.find((r) => r.id === s.current.id);
+      const pad = s.padding;
+      return [el("h2", {}, "Scanner"), el("dl", { class: "facts" },
+        row("Status", this.offline ? "Offline" : s.current ? (s.current.task === "edit" ? "Deleting breaks" : "Analyzing") : "Idle"), now && row("Recording", now.title),
+        row("Queue", String(Math.max(0, s.waiting - (s.current?.task === "analysis" ? 1 : 0)))), row("Recordings", String(s.recordings)), row("Folder", s.folder), row("File access", s.editable ? "Read and write" : "Read-only"),
+        row("Recording padding", pad ? `${length(pad.pre)} before, ${length(pad.post)} after` : "Not set"), row("Skip threshold", `${Math.round(s.min_confidence * 100)}% confidence`), row("Version", s.version))];
+    }, "Scanner status");
+    const alerts = popover(this.alertButton, (close) => {
+      const list = this.alerts();
+      return [el("h2", {}, "Alerts"), ...(list.length ? list.map((n) => {
+        const known = n.recordings.find((id) => this.recordings.some((r) => r.id === id));
+        return el("article", { class: n.kind === "lengths" ? "alert info" : "alert" }, el("h3", {}, n.title), el("p", {}, n.text),
+          el("div", { class: "buttons" }, known && el("a", { class: "button", href: `#/recording/${known}`, onclick: close }, "Open recording"),
+            button("Dismiss", () => { store.set("notices", { ...this.away(), [n.key]: Date.now() }); this.header(); }, { kind: "quiet" })));
+      }) : [el("p", { class: "soft" }, "No alerts")])];
+    }, "Alerts");
+    popover(this.menuButton, (close) => {
+      const editor = this.view instanceof Editor && this.view.record ? this.view : null, r = editor?.record, free = r && !editor.locked;
+      return [el("h2", {}, "Theme"), el("div", { class: "themes", role: "radiogroup", "aria-label": "Theme" }, THEMES.map(([id, name]) => el("button", { type: "button", role: "radio",
+        "aria-checked": String(document.documentElement.dataset.theme === id), class: id, onclick: (e) => {
+          this.theme(id);
+          for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-checked", String(b === e.currentTarget));
+        } }, el("i"), name))),
+      free && el("h2", {}, "Recording"),
+      free && r.corrected && !r.edited && button("Reset to detected breaks", () => { close(); editor.reset(); }, { kind: "item" }),
+      free && button("Analyze again", () => { close(); editor.reanalyze(); }, { kind: "item" }),
+      el("h2", {}, "Account"), el("p", { class: "soft" }, `${this.user.name}, ${ROLES[this.user.role]}`),
+      this.may("admin") && el("a", { class: "button item", href: "#/users", onclick: close }, "Users"),
+      button("Change password", () => { close(); changePassword(); }, { kind: "item" }),
+      button("Sign out", async () => { close(); await call("session", "DELETE"); this.leave(); }, { kind: "item" }),
+      el("h2", { class: "desktop" }, "Help"),
+      button("Keyboard shortcuts", () => { close(); ask({ title: "Keyboard shortcuts", cancel: "Close", body: el("dl", { class: "facts keys" }, SHORTCUTS.map(([k, v]) => [el("dt", {}, v), el("dd", {}, k.split(" ").map((x) => el("kbd", {}, x)))])) }); }, { kind: "item desktop" })];
+    }, "Menu");
+    this.panels = [state, alerts];
+  },
+
+  theme(id) {
+    document.documentElement.dataset.theme = id;
+    try { localStorage.setItem("theme", id); } catch { /* storage is blocked */ }
+    this.backdrop(this.behind);
+    this.view?.line?.draw();
+  },
+
+  // --- address ---
+
+  async route() {
+    const old = location.hash.match(/^#(\d+)$/); // links made by older versions
+    if (old) return location.replace(`#/recording/${old[1]}`);
+    const id = Number(location.hash.match(/^#\/recording\/(\d+)$/)?.[1]);
+    if (this.view instanceof Editor && this.view.dirty && id !== this.view.id) {
+      const wanted = location.hash;
+      history.replaceState(null, "", `#/recording/${this.view.id}`);
+      if (!await ask({ title: "Discard unsaved changes?", body: "Changes to this recording have not been saved.", action: "Discard" })) return;
+      this.view.discard();
+      location.hash = wanted;
+      return;
+    }
+    if (id && this.view instanceof Editor && this.view.id === id) return;
+    if (location.hash === "#/users" && this.may("admin")) {
+      this.view?.close();
+      this.view = new Users(this, $("view"));
+      return;
+    }
+    if (!id && this.view instanceof Library) return this.view.draw();
+    this.view?.close();
+    this.actions([]);
+    if (id) {
+      const editor = this.view = new Editor(this, $("view"), id);
+      $("view").replaceChildren();
+      try { await editor.open(); } catch (e) { if (this.view === editor) { toast(e.message, true); location.hash = "#/library"; } }
+    } else {
+      this.view = new Library(this, $("view"));
+      this.crumbs([["Library"]]);
+      if (this.status) this.view.update();
+    }
+  },
 };
-const label = { commercial: "Commercials", before: "Previous programme", after: "Next programme" };
 
-function draw() {
-  const r = open;
-  if (r.status === "failed") {
-    $("main").replaceChildren(el("h2", {}, r.title), el("p", {}, `This recording could not be analysed: ${r.error}`), rescanButton("Try again"));
-    return;
-  }
-  if (r.status === "waiting" && !r.automatic.length) {
-    $("main").replaceChildren(el("h2", {}, r.title), el("p", { class: "soft" }, "Waiting to be analysed. This page updates by itself."));
-    return;
-  }
-  const off = r.edit.filter((b) => b.on).reduce((s, b) => s + b.end - b.start, 0);
-  const save = el("button", { type: "button", class: "main", onclick: store, disabled: !r.dirty && r.corrected }, r.dirty ? "Save changes" : r.corrected ? "Saved" : "Looks right");
-  $("main").replaceChildren(
-    el("div", { class: "top" },
-      el("div", {}, el("h2", {}, r.title), el("p", { class: "soft" }, `${clock(r.duration)} recorded, ${span(off)} skipped`)),
-      el("div", { class: "actions" }, save,
-        el("button", { type: "button", onclick: add }, "Add a break"),
-        r.corrected ? el("button", { type: "button", onclick: undo }, "Use the automatic result") : rescanButton("Analyse again"))),
-    timeline(),
-    legend(),
-    ...(r.edit.length ? r.edit.map(card) : [el("p", { class: "empty" }, "No commercials were found in this recording.")]),
-  );
-}
-
-function rescanButton(text) {
-  return el("button", { type: "button", onclick: () => act(async () => {
-    await call(`api/recordings/${open.id}/rescan`, "POST", { decode: true });
-    toast("Added to the queue");
-  }) }, text);
-}
-
-function colour(b) {
-  return !b.on ? "var(--doubt)" : b.kind === "commercial" ? "var(--ad)" : "var(--edge)";
-}
-
-function timeline() {
-  const r = open, W = 1000, total = r.duration || 1, x = (t) => (t / total) * W;
-  const box = el("div", { class: "timeline" });
-  const svg = shape("svg", { viewBox: `0 0 ${W} 92`, preserveAspectRatio: "none", role: "img", "aria-label": `${r.edit.length} marked parts` }, box);
-  shape("rect", { x: 0, y: 4, width: W, height: 34, fill: "var(--show)" }, svg);
-  r.edit.forEach((b, i) => {
-    const bar = shape("rect", { x: x(b.start), y: 4, width: Math.max(x(b.end) - x(b.start), 1.5), height: 34, fill: colour(b), style: "cursor:pointer" }, svg);
-    shape("title", {}, bar).textContent = `${b.on ? label[b.kind] : "Doubtful, not skipped"}: ${clock(b.start)} to ${clock(b.end)}`;
-    bar.addEventListener("click", () => $(`break-${i}`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
-  });
-  for (const [a, b] of r.gaps || []) {
-    const gap = shape("rect", { x: x(a), y: 4, width: Math.max(x(b) - x(a), 1), height: 34, fill: "var(--bg)", opacity: 0.75 }, svg);
-    shape("title", {}, gap).textContent = `No reception: ${clock(a)} to ${clock(b)}`;
-  }
-  if (r.curve?.length) {
-    const y = (v) => 68 - Math.max(-1, Math.min(1, v / 0.4)) * 20;
-    const points = r.curve.map((v, i) => `${x((i + 0.5) * r.step).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-    shape("line", { x1: 0, x2: W, y1: 68, y2: 68, stroke: "var(--line)", "vector-effect": "non-scaling-stroke" }, svg);
-    shape("polyline", { points, fill: "none", stroke: "var(--soft)", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }, svg);
-  }
-  return box;
-}
-
-function legend() {
-  const key = (c, text) => { const i = el("i"); i.style.background = c; return el("span", {}, i, text); };
-  const parts = [key("var(--show)", "Show"), key("var(--ad)", "Commercials")];
-  if (open.edit.some((b) => b.kind !== "commercial")) parts.push(key("var(--edge)", "Other programme"));
-  if (open.edit.some((b) => !b.on)) parts.push(key("var(--doubt)", "Doubtful, not skipped"));
-  parts.push(el("span", {}, "The line shows the evidence: high means show, low means commercials."));
-  return el("div", { class: "legend" }, ...parts);
-}
-
-function card(b, i) {
-  const node = el("section", { class: b.on ? "break" : "break off", id: `break-${i}` });
-  const sure = b.reasons.includes("set by you") ? "" : ` · ${Math.round(b.confidence * 100)}% sure`;
-  node.append(
-    el("div", { class: "head" },
-      el("span", {}, el("strong", {}, `${clock(b.start)} to ${clock(b.end)}`), ` · ${label[b.kind]}, ${span(b.end - b.start)}${sure}`),
-      el("span", { class: "actions" },
-        el("button", { type: "button", onclick: () => change(() => { b.on = !b.on; }) }, b.on ? "Don't skip this" : "Skip this"))),
-    el("p", { class: "why" }, b.reasons.length ? sentence(b.reasons) : "Little to go on."),
-    el("div", { class: "edges" },
-      b.start > 0.5 ? edge(b, "start") : null,
-      b.end < open.duration - 0.5 ? edge(b, "end") : null));
-  return node;
-}
-
-function sentence(reasons) {
-  const text = reasons.join(", ");
-  return `${text[0].toUpperCase()}${text.slice(1)}.`;
-}
-
-function edge(b, side) {
-  const t = b[side], first = side === "start";
-  const [left, right] = sides[b.kind][first ? 0 : 1];
-  const shot = (at, text) => {
-    const time = Math.max(0, Math.min(at, open.duration - 0.2));
-    const img = el("img", { loading: "lazy", alt: `Picture at ${clock(time, true)}`, src: `api/recordings/${open.id}/frame?t=${time.toFixed(2)}` });
-    img.addEventListener("error", () => { img.removeAttribute("src"); img.alt = "No picture here"; });
-    return el("figure", {}, img, el("figcaption", {}, text));
-  };
-  const move = (to) => change(() => {
-    const low = first ? 0 : b.start + 1, high = first ? b.end - 1 : open.duration;
-    b[side] = Math.round(Math.max(low, Math.min(high, to)) * 1000) / 1000;
-    b.reasons = ["set by you"];
-    b.on = true;
-  });
-  const jump = (way) => {
-    const points = (open.junctions || []).map((j) => (first ? j[0] : j[1])).filter((p) => (way > 0 ? p > t + 0.05 : p < t - 0.05));
-    if (!points.length) return toast("There is no cut point in that direction");
-    return move(way > 0 ? Math.min(...points) : Math.max(...points));
-  };
-  const nudge = (d) => el("button", { type: "button", onclick: () => move(t + d) }, `${d > 0 ? "+" : "−"}${Math.abs(d)} s`);
-  return el("div", { class: "edge" },
-    el("div", { class: "shots" },
-      shot(t - 0.6, left),
-      shot(t + 0.6, right)),
-    el("div", { class: "nudge" },
-      el("b", {}, `${first ? "Starts" : "Ends"} ${clock(t, true)}`),
-      el("button", { type: "button", onclick: () => jump(-1) }, "Previous cut"), nudge(-1), nudge(-0.1), nudge(0.1), nudge(1),
-      el("button", { type: "button", onclick: () => jump(1) }, "Next cut")));
-}
-
-function change(edit) {
-  edit();
-  open.edit.sort((a, b) => a.start - b.start);
-  open.dirty = true;
-  const y = scrollY;
-  draw();
-  scrollTo(0, y);
-}
-
-function add() {
-  const text = prompt("Where does the break start? Minutes and seconds, for example 12:30");
-  if (!text) return;
-  const parts = text.trim().split(":").map(Number);
-  const t = parts.reduce((s, p) => s * 60 + p, 0);
-  if (parts.some((p) => !Number.isFinite(p) || p < 0) || t >= open.duration - 1) return toast("That is not a time in this recording");
-  change(() => open.edit.push({ start: t, end: Math.min(t + 60, open.duration), kind: "commercial", confidence: 1, spots: [], reasons: ["set by you"], on: true }));
-  $(`break-${open.edit.findIndex((b) => b.start === t)}`)?.scrollIntoView({ block: "center" });
-}
-
-async function act(work) {
-  try { await work(); await refresh(); } catch (e) { toast(e.message); }
-}
-
-const store = () => act(async () => {
-  await call(`api/recordings/${open.id}/breaks`, "PUT", open.edit.filter((b) => b.on).map(({ start, end, kind }) => ({ start, end, kind })));
-  toast("Saved");
-  await show(open.id);
+app.buildHeader();
+addEventListener("hashchange", () => app.route());
+addEventListener("beforeunload", (e) => { if (app.view instanceof Editor && app.view.dirty) e.preventDefault(); });
+matchMedia("(max-width: 860px)").addEventListener("change", () => { // the editor is built for one or the other
+  if (app.view instanceof Editor && app.view.record && !app.view.dirty) { const id = app.view.id; app.view.close(); app.view = null; location.hash = `#/recording/${id}`; app.route(); }
 });
-
-const undo = () => act(async () => {
-  if (!confirm("Discard your corrections and use the automatic result?")) return;
-  await call(`api/recordings/${open.id}/breaks`, "DELETE");
-  await show(open.id);
-});
-
-addEventListener("beforeunload", (e) => { if (open?.dirty) e.preventDefault(); });
-addEventListener("hashchange", () => { const id = Number(location.hash.slice(1)); if (id && id !== open?.id) show(id).catch((e) => toast(e.message)); });
-
-refresh().then(() => { const id = Number(location.hash.slice(1)); if (id) show(id).catch(() => {}); });
-setInterval(refresh, 5000);
+addEventListener("signedout", () => app.reenter());
+app.user = await app.enter();
+await app.refresh();
+app.route();

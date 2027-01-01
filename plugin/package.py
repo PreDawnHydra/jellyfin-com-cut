@@ -57,8 +57,8 @@ def main() -> None:
     manifest = [{
         "guid": find(r'Guid\.Parse\("([^"]+)"\)', PROJECT / "Plugin.cs"),
         "name": "Com-Cut",
-        "description": "Com-Cut finds the commercials in your TV recordings and lets every player skip them, without changing a file. "
-                       "This plugin needs the Com-Cut scanner, a Docker container that does the looking.",
+        "description": "Com-Cut detects the commercials in TV recordings and lets every player skip them. "
+                       "This plugin needs the Com-Cut scanner, a Docker container that does the analysis.",
         "overview": "Skip commercials in TV recordings",
         "owner": "PreDawnHydra",
         "category": "Live TV",

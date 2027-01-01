@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shutil
 import sqlite3
@@ -38,7 +39,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     extra TEXT,                       -- profile and curve for the review page, JSON
     station TEXT,                     -- the channel, see stream.py
     facts TEXT,                       -- what health.py wants to know, JSON
-    padding TEXT                      -- the padding Jellyfin used at the time, JSON; empty if nobody told us
+    padding TEXT,                     -- the padding Jellyfin used at the time, JSON; empty if nobody told us
+    edited TEXT                       -- breaks were deleted from the file itself: when and how much, JSON
 );
 CREATE INDEX IF NOT EXISTS by_revision ON recordings (revision);
 CREATE TABLE IF NOT EXISTS repeats (  -- the same audio in two recordings
@@ -54,7 +56,46 @@ CREATE TABLE IF NOT EXISTS exams (    -- how each version did on recordings that
     PRIMARY KEY (recording, algorithm)
 );
 """
-_ADDED = {"station": "TEXT", "facts": "TEXT", "padding": "TEXT"}  # columns that older databases lack
+_ADDED = {"station": "TEXT", "facts": "TEXT", "padding": "TEXT", "edited": "TEXT"}  # columns that older databases lack
+
+
+MANUAL = "Source: Manual"
+# Results stored by 0.3.0 and older are worded differently.
+_OLD_WORDING = [(re.compile(old), new) for old, new in (
+    (r'"station logo missing (\d+%) of the time"', r'"Station logo: Absent \1"'),
+    (r'"no captions"', '"Captions: None"'),
+    (r'"different picture shape"', '"Aspect ratio: Changed"'),
+    (r"\"(\d+ of \d+) parts have an advert's exact length\"", r'"Standard ad lengths: \1"'),
+    (r'"black and silent at both ends"', '"Black and silence: Both ends"'),
+    (r'"black and silent at the edge"', '"Black and silence: One end"'),
+    (r'"(\d+ s) of adverts heard in other recordings"', r'"Seen in other recordings: \1"'),
+    (r'"but most of this recording would be adverts"', '"Commercial time: Above expected range"'),
+    (r'"ends before the scheduled start"', '"Schedule: Before start"'),
+    (r'"starts after the scheduled end"', '"Schedule: After end"'),
+    (r'"set by you"', f'"{MANUAL}"'))]
+
+_CATEGORIES = {"shows": "Shows", "tv": "Shows", "tv shows": "Shows", "series": "Shows", "movies": "Movies", "films": "Movies",
+               "sports": "Sports", "kids": "Kids", "news": "News", "other": "Other"}
+_EPISODE = re.compile(r"\bS(\d{1,4})E(\d{1,4})\b", re.I)
+_SEASON = re.compile(r"season (\d{1,4})", re.I)
+_STAMP = re.compile(r"\d{4}[_-]\d\d[_-]\d\d(?:[_ T-]\d\d){0,3}")
+
+
+def describe(path: str) -> dict:
+    """Where a recording belongs in the library, read from its folders and its name."""
+    *folders, file = Path(path).parts
+    stem = Path(file).stem
+    show = series_of(path)
+    episode = _EPISODE.search(stem)
+    season = next((int(m[1]) for f in folders if (m := _SEASON.fullmatch(f))), int(episode[1]) if episode else None)
+    category = next((_CATEGORIES[f.lower()] for f in folders if f.lower() in _CATEGORIES), None)
+    if category is None:
+        category = "Shows" if season is not None else "Other"
+    name = stem[episode.end():] if episode else stem
+    if name.lower().startswith(show.lower()):
+        name = name[len(show):]
+    name = _STAMP.sub("", name).strip(" -–_.")
+    return {"category": category, "show": show, "season": season, "episode": int(episode[2]) if episode else None, "name": name}
 
 
 def series_of(path: str) -> str:
@@ -82,6 +123,12 @@ class Library:
         for name, kind in _ADDED.items():
             if name not in have:
                 self.db.execute(f"ALTER TABLE recordings ADD COLUMN {name} {kind}")
+        if "edited" not in have:
+            for row in self.db.execute("SELECT id, automatic, corrected FROM recordings").fetchall():
+                texts = [row["automatic"], row["corrected"]]
+                for old, new in _OLD_WORDING:
+                    texts = [old.sub(new, t) if t else t for t in texts]
+                self.db.execute("UPDATE recordings SET automatic = ?, corrected = ? WHERE id = ?", (*texts, row["id"]))
         # Padding set by hand counts. Otherwise the plugin tells what Jellyfin uses.
         self.padding_by_hand = settings.pre_padding > 0 or settings.post_padding > 0
         self._lengths: tuple[int, list[float]] = (-1, [])
@@ -146,7 +193,7 @@ class Library:
         """Every recording, newest first, without the bulky `extra` column."""
         with self.lock:
             return self.db.execute(
-                "SELECT id, path, size, mtime, status, error, duration, analysed, revision, automatic, corrected, station, facts "
+                "SELECT id, path, size, mtime, status, error, duration, analysed, revision, automatic, corrected, station, facts, edited "
                 "FROM recordings ORDER BY mtime DESC").fetchall()
 
     def features_file(self, rid: int) -> Path:
@@ -174,7 +221,7 @@ class Library:
                 elif row["size"] != size or abs(row["mtime"] - mtime) > 2:
                     # The file was replaced: its old corrections no longer fit.
                     self.db.execute(
-                        "UPDATE recordings SET size = ?, mtime = ?, status = 'waiting', error = NULL, corrected = NULL, automatic = NULL, padding = NULL WHERE id = ?",
+                        "UPDATE recordings SET size = ?, mtime = ?, status = 'waiting', error = NULL, corrected = NULL, automatic = NULL, padding = NULL, edited = NULL WHERE id = ?",
                         (size, mtime, row["id"]))
                     self.db.execute("DELETE FROM exams WHERE recording = ?", (row["id"],))
                     self.features_file(row["id"]).unlink(missing_ok=True)
@@ -216,6 +263,8 @@ class Library:
         if row is None:
             raise KeyError(rid)
         text = None
+        if breaks is None and row["edited"]:
+            breaks = []  # the breaks are gone from the file, so there is nothing to go back to
         if breaks is not None:
             text = json.dumps(clean_breaks(breaks, row["duration"] or 0))
         with self.lock:
@@ -230,6 +279,30 @@ class Library:
             if decode:
                 self.features_file(rid).unlink(missing_ok=True)
             self.db.execute("UPDATE recordings SET status = 'waiting', error = NULL WHERE id = ?", (rid,))
+            self.db.commit()
+
+    def replaced(self, rid: int, size: int, mtime: float, duration: float, removed: list[dict]) -> None:
+        """The file of a recording was replaced by one without its breaks.
+
+        What was known about the original moves to an entry of its own, as if that recording had been
+        deleted: the adverts in it still help to recognise the same ones elsewhere.
+        """
+        columns = "size, mtime, duration, analysed, revision, automatic, corrected, extra, station, facts, padding, edited"
+        with self.lock:
+            row = self.get(rid)
+            earlier = json.loads(row["edited"] or "{}")
+            old = self.db.execute(f"INSERT INTO recordings (path, status, {columns}) SELECT path || '.original-' || revision || '-' || CAST(size AS TEXT), "
+                                  f"'missing', {columns} FROM recordings WHERE id = ?", (rid,)).lastrowid
+            self.db.execute("UPDATE repeats SET a = ? WHERE a = ?", (old, rid))
+            self.db.execute("UPDATE repeats SET b = ? WHERE b = ?", (old, rid))
+            self.db.execute("UPDATE exams SET recording = ? WHERE recording = ?", (old, rid))
+            if self.features_file(rid).is_file():
+                self.features_file(rid).replace(self.features_file(old))
+            edited = {"when": time.time(), "breaks": earlier.get("breaks", 0) + len(removed),
+                      "seconds": round(earlier.get("seconds", 0) + sum(b["end"] - b["start"] for b in removed), 1)}
+            self.db.execute("UPDATE recordings SET size = ?, mtime = ?, duration = ?, status = 'waiting', error = NULL, automatic = NULL, corrected = '[]', "
+                            "extra = NULL, facts = NULL, padding = '[0, 0]', edited = ?, revision = ? WHERE id = ?",
+                            (size, mtime, duration, json.dumps(edited), self._next_revision(), rid))
             self.db.commit()
 
     # --- learning ---
@@ -318,7 +391,7 @@ class Library:
         me = self.get(rid)
         series, total, used = series_of(me["path"]), {}, 0
         for row in self.all():
-            if row["id"] == rid or not row["automatic"] or series_of(row["path"]) != series:
+            if row["id"] == rid or not row["automatic"] or row["edited"] or series_of(row["path"]) != series:
                 continue
             row = self.get(row["id"])
             breaks = self.breaks_of(row)
@@ -390,7 +463,7 @@ class Library:
     def _mark(self, rid: int) -> None:
         """Score the automatic breaks of a corrected recording against what the person said."""
         row = self.get(rid)
-        if not row["corrected"] or not row["automatic"]:
+        if not row["corrected"] or not row["automatic"] or row["edited"]:
             return
         offered = [b for b in json.loads(row["automatic"]) if b["confidence"] >= self.settings.min_confidence]
         skipped, missed = difference(offered, json.loads(row["corrected"]))
@@ -413,7 +486,7 @@ class Library:
     def facts(self) -> list[health.Facts]:
         out = []
         for row in self.all():
-            if row["status"] not in ("done", "missing") or not row["automatic"]:
+            if row["status"] not in ("done", "missing") or not row["automatic"] or row["edited"]:
                 continue
             known = json.loads(row["facts"] or "{}")
             offered = self.published(row)
@@ -522,11 +595,11 @@ def clean_breaks(breaks: list, duration: float) -> list[dict]:
             raise ValueError("times must be numbers")
         start, end = max(0.0, start), min(end, duration) if duration else end
         if end - start < 0.5:
-            raise ValueError("a break must end after it starts")
+            raise ValueError("The end must be after the start")
         kind = b.get("kind", "commercial")
         out.append({"start": round(start, 3), "end": round(end, 3), "kind": kind if kind in KINDS else "commercial",
-                    "confidence": 1.0, "spots": [], "reasons": ["set by you"]})
+                    "confidence": 1.0, "spots": [], "reasons": [MANUAL]})
     out.sort(key=lambda b: b["start"])
     if any(a["end"] > b["start"] + 0.001 for a, b in zip(out, out[1:])):
-        raise ValueError("breaks may not overlap")
+        raise ValueError("Breaks cannot overlap")
     return out

@@ -1,23 +1,23 @@
 # Com-Cut
 
-Finds the commercials in TV recordings and lets [Jellyfin](https://jellyfin.org) skip them.
+Detects commercials in TV recordings and lets [Jellyfin](https://jellyfin.org) skip them.
 
-- **Your recordings are never changed.** The folder is mounted read-only. Com-Cut only tells the
-  player where the breaks are.
-- **It explains itself.** Every break comes with a confidence and the reasons for it. Doubtful breaks
-  are listed for you but not skipped.
-- **You have the last word.** On the review page you see the pictures on both sides of each cut and can
-  move, remove or add breaks. A correction is never overwritten, and other recordings learn from it.
-- **It learns.** The station logo, the look of each show, how adverts are captioned, new advert lengths
-  and the adverts it has heard before are all picked up from your recordings. There are no per-channel
-  settings files.
-- **It tells you when something changes.** If a channel suddenly has far fewer breaks than usual, or its
-  logo can no longer be found, the review page says so.
-- **It copes with bad reception.** Breaks stay in the right place after a loss of signal.
-- **It stays out of the way.** The analysis runs in its own container, at low priority, one recording at
-  a time. If it stops, Jellyfin carries on and keeps the markers it has.
+![The editor](docs/images/editor.jpg)
 
-There are two parts: a scanner (Python, in Docker) and a small Jellyfin plugin that passes the breaks on.
+- **Detection.** Uses the station logo, captions, black frames, silence, ad lengths and ads heard in other
+  recordings. No per-channel configuration. Tolerates signal loss.
+- **Review.** Every break has a confidence value and the evidence for it. Breaks below the threshold are
+  listed but not skipped.
+- **Editor.** Play a recording with its breaks skipped, scrub the timeline, trim, split, add or remove
+  breaks, undo and redo. Manual changes are never overwritten.
+- **Delete breaks.** Removes reviewed breaks from the recording file itself, after a confirmation. See
+  [Delete breaks](#delete-breaks-from-recordings).
+- **Users.** Sign-in with three roles: administrator, editor and viewer.
+- **Alerts.** Reports channels whose results change, such as a logo that is no longer detected.
+- **Low priority.** Runs in its own container, one recording at a time. If it stops, Jellyfin keeps the
+  markers it has.
+
+Com-Cut consists of a scanner with a web interface (Python, in Docker) and a small Jellyfin plugin.
 
 ## Install
 
@@ -37,11 +37,13 @@ services:
     ports:
       - "8099:8099"
     volumes:
-      - /path/to/recordings:/recordings:ro   # CHANGE the part before :/recordings:ro
+      - /path/to/recordings:/recordings   # CHANGE the part before :/recordings
       - comcut-data:/data
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     cpus: 2
     mem_limit: 1g
-    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
 volumes:
@@ -51,10 +53,8 @@ volumes:
 The same file [with more comments](docker-compose.yml) is in this repository. If you do not have Jellyfin
 yet, [this one](examples/jellyfin-and-com-cut.yml) starts both.
 
-Your recordings show up at `http://<your server>:8099`.
-
-> That page has no login. Anyone on your network can open it, see frames from your recordings and change
-> breaks. Do not expose it to the internet.
+Open `http://<your server>:8099` and create the administrator account. Do this right away: until then,
+anyone on your network can.
 
 ### 2. Add the plugin to Jellyfin
 
@@ -75,18 +75,79 @@ Jellyfin ignores commercial markers until a viewer asks for them. In each player
 Segment Actions, Commercial Segments. Choose "Ask To Skip" or "Skip". Not every Jellyfin app supports this
 yet.
 
-That is all. New recordings are analysed about two minutes after they finish. The markers show up in
+New recordings are analyzed about two minutes after they finish. The markers show up in
 Jellyfin within a minute of that, once the recording is in a library.
 
 ### If something is wrong
 
 | What you see | What to do |
 |---|---|
-| "No scanner found" or "Not connected" | Check that the container runs (`docker ps`) and that its port is 8099. If the scanner is on another computer, or a firewall is in between, enter `http://<its address>:8099`. |
-| "The scanner sees no recordings yet" | The path in the compose file is not the folder Jellyfin records to. Look it up in Jellyfin under Dashboard, Live TV, DVR. If Jellyfin runs in Docker, that is the path inside its container; the compose file needs the one on the server. |
-| "Com-Cut may not read…" | Set `user:` in the compose file to the owner of the recordings (`ls -n` shows the numbers), or to `"0:0"` if that is root. The folder stays read-only. |
-| "None of them is in a Jellyfin library" | Add the recordings folder to a library in Jellyfin. |
+| "Scanner not found" or "Not connected" | Check that the container runs (`docker ps`) and that its port is 8099. If the scanner is on another computer, or a firewall is in between, enter `http://<its address>:8099`. |
+| "No recordings found" | The path in the compose file is not the folder Jellyfin records to. Look it up in Jellyfin under Dashboard, Live TV, DVR. If Jellyfin runs in Docker, that is the path inside its container; the compose file needs the one on the server. |
+| "No read permission…" | Use the `user:` and `cap_add:` lines of the compose file above. On network storage that maps root to another user, set `user:` to the owner of the recordings (`ls -n` shows the numbers). |
+| "The scanner has no write permission…" | The same. |
+| Password forgotten | See [Users](#users). |
+| "No analyzed recordings are in a Jellyfin library" | Add the recordings folder to a library in Jellyfin. |
 | No Skip button | See step 3, and try the browser: not every app has it. |
+
+## Web interface
+
+![The library](docs/images/library.jpg)
+
+The library groups recordings by category, show and season. The folders `Shows`, `Movies`, `Sports`, `News`,
+`Kids` and `Other` become categories. The editor opens when you select a recording. Menu, Theme offers Clear,
+Graphite and Silver. Menu, Keyboard shortcuts lists all keys.
+
+| Status | Meaning |
+|---|---|
+| Queued, Analyzing | Not finished yet |
+| Needs review | Analyzed. Breaks at or above the threshold are skipped |
+| Low confidence | Some breaks are below the threshold and not skipped |
+| Reviewed | Confirmed or changed by you. Later analyses do not change it |
+| Breaks deleted | The breaks were removed from the file |
+
+On a phone the interface is reduced to the library, playback and switching breaks on and off.
+
+### Users
+
+| Role | Can |
+|---|---|
+| Viewer | Browse and play recordings |
+| Editor | Also change breaks, mark recordings as reviewed and analyze them again |
+| Administrator | Also delete breaks from files and manage users |
+
+Administrators add users, change roles and set passwords under Menu, Users. A session ends 30 days after its
+last use.
+
+To set a password without signing in, run this on the server. A name that does not exist becomes a new
+administrator:
+
+```bash
+docker exec -it comcut comcut password NAME
+```
+
+Passwords are sent unencrypted over plain HTTP. To use Com-Cut from outside your home network, put it
+behind a VPN or a reverse proxy with HTTPS.
+
+The Jellyfin plugin does not sign in. The addresses it uses stay open on your network: they give out the
+file names of the recordings and the times of the breaks, and accept the padding set in Jellyfin. See
+[How it works](docs/how-it-works.md#accounts).
+
+### Delete breaks from recordings
+
+Once a recording is reviewed, **Delete breaks** removes everything marked as a break from the recording file:
+commercials, breaks you added, and the parts of the previous and next program. **This cannot be undone.**
+
+Only administrators can do this, and not on a phone. To rule it out altogether, mount the recordings read-only:
+write `:/recordings:ro` in the compose file and remove the lines `user` and `cap_add`.
+
+- Only MPEG transport streams (`.ts`, `.m2ts`, `.mts`) are supported.
+- Nothing is re-encoded. Cuts are made at keyframes, and up to about half a second of a break can remain at
+  each cut. Program content is never removed to get a cleaner cut.
+- The result is written to a new file and compared with the original from start to end. The original is
+  replaced only if every remaining part matches. This takes about as long as the first analysis and needs
+  free space for a second copy.
+- Jellyfin then updates the length and removes the markers.
 
 ## Settings
 
@@ -96,7 +157,7 @@ None of these are needed. They are environment variables of the scanner.
 |---|---|---|
 | `COMCUT_PRE_PADDING` | from Jellyfin | Seconds that recordings start early. Only needed without the plugin |
 | `COMCUT_POST_PADDING` | from Jellyfin | Seconds that recordings stop late. If either is set, Jellyfin's are not used |
-| `COMCUT_MARK_PADDING` | `1` | Also skip the neighbouring programmes caught by the padding |
+| `COMCUT_MARK_PADDING` | `1` | Also skip the neighboring programs caught by the padding |
 | `COMCUT_MIN_CONFIDENCE` | `0.6` | Breaks below this are shown for review but not skipped |
 | `COMCUT_THREADS` | `2` | Threads for decoding |
 | `COMCUT_SETTLE` | `120` | Seconds a file must stay unchanged before it counts as finished |
@@ -124,27 +185,29 @@ Jellyfin updates the plugin from its catalog. For the scanner:
 docker compose pull && docker compose up -d
 ```
 
-Recordings are judged again from their stored measurements, or decoded again if the new version measures
-something new. Your corrections stay as they are.
+Coming from 0.3.0 or older, also take over the `volumes`, `user` and `cap_add` lines of the
+[compose file](docker-compose.yml) if you want to delete breaks, and create the administrator account right after
+the update.
 
-Every recording you correct becomes an exam question. To let a new version take the exam before you switch
-to it, run this after the pull. It changes nothing, and fails if the new version does worse on your own
-recordings:
+Update the scanner and the plugin together. Recordings are evaluated again from their stored measurements, or
+decoded again if the new version measures something new. Reviewed recordings stay as they are.
+
+To test a new version on your reviewed recordings before you switch to it, run this after the pull. It
+changes nothing, and fails if the new version does worse:
 
 ```bash
 docker compose run --rm comcut exam
 ```
 
-If you skip it, the review page still tells you when an update did worse.
+Otherwise the web interface shows an alert when an update did worse.
 
-The plugin is tried every week against the current and the unreleased Jellyfin
-([workflow](.github/workflows/jellyfin.yml)), so a Jellyfin update that breaks it should not come as a
-surprise.
+The plugin is tested every week against the current and the unreleased Jellyfin
+([workflow](.github/workflows/jellyfin.yml)).
 
 ## Accuracy
 
-Measured against breaks marked by eye, in seconds. "Skipped" is programme that would have been skipped
-by mistake, "missed" is adverts left in. [Comskip](https://github.com/erikkaashoek/Comskip) ran on the
+Measured against breaks marked by eye, in seconds. "Skipped" is program that would have been skipped
+by mistake, "missed" is ads left in. [Comskip](https://github.com/erikkaashoek/Comskip) ran on the
 same files for comparison.
 
 ### The exams
@@ -155,31 +218,31 @@ test.
 
 **First exam**, five channels, half an hour each. Com-Cut trusted a missing station logo too much.
 
-| Recording | Adverts | Exam, skipped / missed | Comskip | Now |
+| Recording | Ads | Exam, skipped / missed | Comskip | Now |
 |---|---|---|---|---|
 | Court talk, SD | 510 | 4.9 / 0.1 | 4.4 / 0 | 0 / 0.1 |
 | Two 1970s sitcoms, SD | 572 | 28 / 0.3 | 58 / 0.1 | 8.9 / 0.3 |
 | Live football, HD | 350 | 127 / 0.2 | 19 / 1.3 | 94 / 0.2 |
-| Public television, HD, no adverts at all | 0 | 298 / 0 | 165 / 0 | 195 / 0 |
+| Public television, HD, no ads at all | 0 | 298 / 0 | 165 / 0 | 195 / 0 |
 | Entertainment news, then a quiz, HD, no logo | 824 | 0 / 824 | 356 / 21 | 0 / 824 |
 
-**Second exam**, six other channels, recorded more like a recorder does it. Only the programme itself
+**Second exam**, six other channels, recorded more like a recorder does it. Only the program itself
 counts. The mark to reach was set before recording: at most 60 seconds skipped in all, at most 30 in any
-one, and at most 10% of the adverts missed. Four of the six came out nearly perfect, but the live show
+one, and at most 10% of the ads missed. Four of the six came out nearly perfect, but the live show
 alone lost 60 seconds, because it came back from a break without its logo.
 
-| Recording | Adverts | Exam, skipped / missed | Comskip | Now |
+| Recording | Ads | Exam, skipped / missed | Comskip | Now |
 |---|---|---|---|---|
 | Live holiday show, HD | 413 | 60 / 0 | 2.6 / 0.5 | 2.1 / 0 |
 | Sketch comedy, SD | 581 | 0.8 / 0.1 | 13 / 136 | 0.8 / 0.1 |
 | Western film, SD | 586 | 1.1 / 0.1 | 0.2 / 270 | 1.1 / 0.1 |
 | Crime drama, SD | 375 | 0.2 / 0 | 0.2 / 0 | 0.2 / 0 |
-| Children's public television, no adverts at all | 0 | 0.2 / 0 | 73 / 0 | 0.2 / 0 |
+| Children's public television, no ads at all | 0 | 0.2 / 0 | 73 / 0 | 0.2 / 0 |
 | Local news, HD, signal with some damage | 552 | 29 / 34 | 0 / 552 | 29 / 34 |
 | **Together** | 2,506 | 91 / 35 | 89 / 958 | 33 / 35 |
 
-The captures of the first exam run across the end of one programme into the next, which a recorder never
-does. Cut the way a recorder makes them, one programme with a minute before and three after, they and
+The captures of the first exam run across the end of one program into the next, which a recorder never
+does. Cut the way a recorder makes them, one program with a minute before and three after, they and
 three of the captures below give fifteen recordings, which come to this in total:
 
 | | Skipped | Missed, of 3,587 |
@@ -192,7 +255,7 @@ Of those 106 seconds, 68 are the football opening. Public television comes out r
 
 ### Recordings used for development
 
-| Recording | Adverts | Com-Cut skipped / missed | Comskip skipped / missed |
+| Recording | Ads | Com-Cut skipped / missed | Comskip skipped / missed |
 |---|---|---|---|
 | Drama, SD, 21 min | 474 | 0.2 / 0.1 | 0.2 / 0.3 |
 | Court show, HD, station without a logo, 25 min | 518 | 3.3 / 0.2 | 24 / 251 |
@@ -213,23 +276,23 @@ Read this with care:
   not sat an exam yet.
 - Comskip ran with one general settings file. Tuned per channel it would do better. Its times were shifted
   by up to three seconds per file to whatever suits it best. It knows nothing about padding, and in the
-  two 1960s episodes the neighbouring programmes count as adverts.
-- The 55 seconds are the first scene of the next programme, during which the station hid its logo. With
+  two 1960s episodes the neighboring programs count as ads.
+- The 55 seconds are the first scene of the next program, during which the station hid its logo. With
   the padding known, the same spot came out right.
 
 ## Limits
 
 - Only tested on over-the-air recordings from the United States.
-- Adverts without a logo change, black frames or silence around them can be missed.
+- Ads without a logo change, black frames or silence around them can be missed.
 - Without a station logo, a break can end some seconds too late, and more breaks are left as doubtful.
-  A scene next to a break can be lost if it is exactly as long as an advert and has a clear pause on
+  A scene next to a break can be lost if it is exactly as long as an ad and has a clear pause on
   both sides.
-- Breaks that shrink to a single advert are often missed.
+- Breaks that shrink to a single ad are often missed.
 - Captions are only read from transport streams (`.ts`), not from other containers.
 - The new broadcast standard (ATSC 3) can only be judged by its picture: ffmpeg does not decode its sound.
 - An opening without the station logo can still be taken for part of a break, above all at the very start
-  of a recording and in live programmes. Knowing the padding, which the plugin passes on, prevents most of this.
-- A file with two different programmes in it can go wrong badly. Com-Cut expects one per recording.
+  of a recording and in live programs. Knowing the padding, which the plugin passes on, prevents most of this.
+- A file with two different programs in it can go wrong badly. Com-Cut expects one per recording.
 
 ## Development
 
@@ -259,6 +322,6 @@ To publish a version, set it in `scanner/comcut/__init__.py` and the plugin's `.
 [How it works](docs/how-it-works.md) explains the detection. The tests build their own recordings, so no
 broadcast material is needed or included.
 
-## Licence
+## License
 
 [GPL-3.0](LICENSE)

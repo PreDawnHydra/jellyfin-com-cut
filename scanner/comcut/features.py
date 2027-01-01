@@ -146,7 +146,7 @@ def extract(path, threads: int = 0, known_logo: np.ndarray | None = None) -> Fea
     n = min(len(rows), len(vpts))
     clock = media.repair_clock(vpts[:n], 1 / rate, limit)
     if not np.isfinite(clock.time).any():
-        raise media.MediaError(f"{Path(path).name} has no usable timestamps")
+        raise media.MediaError(f"No usable timestamps in {Path(path).name}")
     duration = max(info.duration, float(np.nanmax(clock.time)))
     if duration > np.nanmax(clock.time) + 600:  # a damaged last packet can claim any length
         duration = float(np.nanmax(clock.time))
