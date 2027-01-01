@@ -69,7 +69,7 @@ function describe(r) {
 async function refresh() {
   try {
     const [status, rows] = await Promise.all([call("api/status"), call("api/recordings")]);
-    if (!status.folder_ok) $("status").textContent = "The recordings folder cannot be read at the moment.";
+    if (!status.folder_ok) $("status").textContent = status.folder_problem || "The recordings folder cannot be read at the moment.";
     else if (status.current) $("status").textContent = `Analysing ${status.current.path.split("/").pop()}${status.waiting > 1 ? `, ${status.waiting - 1} more waiting` : ""}`;
     else $("status").textContent = rows.length ? "Up to date" : "No recordings yet. Finished recordings appear here by themselves.";
     if (JSON.stringify(rows) !== JSON.stringify(listing)) {

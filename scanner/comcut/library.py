@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     corrected TEXT,                   -- breaks set by a person, JSON; always wins
     extra TEXT,                       -- profile and curve for the review page, JSON
     station TEXT,                     -- the channel, see stream.py
-    facts TEXT                        -- what health.py wants to know, JSON
+    facts TEXT,                       -- what health.py wants to know, JSON
+    padding TEXT                      -- the padding Jellyfin used at the time, JSON; empty if nobody told us
 );
 CREATE INDEX IF NOT EXISTS by_revision ON recordings (revision);
 CREATE TABLE IF NOT EXISTS repeats (  -- the same audio in two recordings
@@ -46,12 +48,13 @@ CREATE TABLE IF NOT EXISTS repeats (  -- the same audio in two recordings
 CREATE INDEX IF NOT EXISTS repeats_a ON repeats (a);
 CREATE INDEX IF NOT EXISTS repeats_b ON repeats (b);
 CREATE TABLE IF NOT EXISTS identity (id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS padding (pre REAL NOT NULL, post REAL NOT NULL);  -- told by the plugin
 CREATE TABLE IF NOT EXISTS exams (    -- how each version did on recordings that a person corrected
     recording INTEGER NOT NULL, algorithm INTEGER NOT NULL, skipped REAL NOT NULL, missed REAL NOT NULL,
     PRIMARY KEY (recording, algorithm)
 );
 """
-_ADDED = {"station": "TEXT", "facts": "TEXT"}  # columns that older databases lack
+_ADDED = {"station": "TEXT", "facts": "TEXT", "padding": "TEXT"}  # columns that older databases lack
 
 
 def series_of(path: str) -> str:
@@ -79,6 +82,8 @@ class Library:
         for name, kind in _ADDED.items():
             if name not in have:
                 self.db.execute(f"ALTER TABLE recordings ADD COLUMN {name} {kind}")
+        # Padding set by hand counts. Otherwise the plugin tells what Jellyfin uses.
+        self.padding_by_hand = settings.pre_padding > 0 or settings.post_padding > 0
         self._lengths: tuple[int, list[float]] = (-1, [])
         # Lets the plugin notice that this is a fresh database whose revisions mean nothing to it.
         self.db.execute("INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT 1 FROM identity)", (secrets.token_hex(8),))
@@ -88,6 +93,41 @@ class Library:
             if json.loads(row["extra"] or "{}").get("algorithm") != ALGORITHM:
                 self.db.execute("UPDATE recordings SET status = 'waiting' WHERE id = ?", (row["id"],))
         self.db.commit()
+
+    # --- padding ---
+
+    def padding(self) -> dict | None:
+        """How early recordings start and how late they stop, or None if nobody said so yet."""
+        if self.padding_by_hand:
+            return {"pre": self.settings.pre_padding, "post": self.settings.post_padding, "by_hand": True}
+        with self.lock:
+            row = self.db.execute("SELECT pre, post FROM padding").fetchone()
+        return {"pre": row["pre"], "post": row["post"], "by_hand": False} if row else None
+
+    def set_padding(self, pre: float, post: float) -> list[int]:
+        """Store what Jellyfin uses from now on. Returns the recordings that were judged without knowing it."""
+        if self.padding_by_hand:
+            return []
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= 7200 for x in (pre, post)):
+            raise ValueError("padding must be between 0 and 7200 seconds")
+        with self.lock:
+            self.db.execute("DELETE FROM padding")
+            self.db.execute("INSERT INTO padding VALUES (?, ?)", (pre, post))
+            rows = self.db.execute("SELECT id FROM recordings WHERE status = 'done' AND padding IS NULL").fetchall()
+            self.db.commit()
+        return [r["id"] for r in rows]
+
+    def _settings_for(self, row: sqlite3.Row) -> Settings:
+        """The settings for one recording. It keeps the padding of its day when Jellyfin's changes later."""
+        if self.padding_by_hand:
+            return self.settings
+        known = json.loads(row["padding"]) if row["padding"] else None
+        if known is None and (now := self.padding()):
+            known = [now["pre"], now["post"]]
+            with self.lock:
+                self.db.execute("UPDATE recordings SET padding = ? WHERE id = ?", (json.dumps(known), row["id"]))
+                self.db.commit()
+        return replace(self.settings, pre_padding=known[0], post_padding=known[1]) if known else self.settings
 
     # --- basics ---
 
@@ -134,7 +174,7 @@ class Library:
                 elif row["size"] != size or abs(row["mtime"] - mtime) > 2:
                     # The file was replaced: its old corrections no longer fit.
                     self.db.execute(
-                        "UPDATE recordings SET size = ?, mtime = ?, status = 'waiting', error = NULL, corrected = NULL, automatic = NULL WHERE id = ?",
+                        "UPDATE recordings SET size = ?, mtime = ?, status = 'waiting', error = NULL, corrected = NULL, automatic = NULL, padding = NULL WHERE id = ?",
                         (size, mtime, row["id"]))
                     self.db.execute("DELETE FROM exams WHERE recording = ?", (row["id"],))
                     self.features_file(row["id"]).unlink(missing_ok=True)
@@ -411,7 +451,8 @@ class Library:
         with self.lock:
             self.db.execute("UPDATE recordings SET duration = ? WHERE id = ?", (features.duration, rid))
             self.db.commit()
-        settings = self.settings.for_recording(self.get(rid)["mtime"], features.duration)
+        row = self.get(rid)
+        settings = self._settings_for(row).for_recording(row["mtime"], features.duration)
         result = detect(features, settings, self.repeats_for(rid), self.known_looks(rid), self.lengths())
         breaks = [as_dict(b) for b in result.breaks]
         step = 2

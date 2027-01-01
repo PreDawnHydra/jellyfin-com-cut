@@ -25,7 +25,7 @@ jobs:
       - run: dotnet publish plugin/Jellyfin.Plugin.ComCut -c Release -o dist
       - run: docker build -q -t com-cut:test scanner
       - name: The plugin as it is, in Jellyfin ${{ matrix.image }}
-        run: python3 plugin/test/check.py --image jellyfin/jellyfin:${{ matrix.image }} --plugin dist/Jellyfin.Plugin.ComCut.dll
+        run: python3 plugin/test/check.py --image jellyfin/jellyfin:${{ matrix.image }} --scanner com-cut:test --plugin dist/Jellyfin.Plugin.ComCut.dll
       - name: Does it still build with the newest Jellyfin packages?
         if: always()
         run: dotnet build plugin/Jellyfin.Plugin.ComCut -c Release -p:JellyfinVersion=*-* -o newest

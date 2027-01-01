@@ -7,7 +7,12 @@ RUN apt-get update \
 WORKDIR /app
 COPY pyproject.toml ./
 COPY comcut ./comcut
-RUN pip install --no-cache-dir . && mkdir -p /data /recordings && chown 1000:1000 /data
+# A new volume takes over the mode of /data, so any user set in the compose file can write there.
+RUN pip install --no-cache-dir . && mkdir -p /data /recordings && chmod 1777 /data
+
+LABEL org.opencontainers.image.source=https://github.com/PreDawnHydra/jellyfin-com-cut \
+      org.opencontainers.image.description="Finds the commercials in TV recordings, for Jellyfin" \
+      org.opencontainers.image.licenses=GPL-3.0-or-later
 
 ENV PYTHONUNBUFFERED=1
 USER 1000:1000

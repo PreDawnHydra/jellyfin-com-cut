@@ -40,6 +40,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
     {
         services.AddSingleton<ScannerClient>();
         services.AddSingleton<SegmentCache>();
+        services.AddSingleton<Recordings>();
         services.AddSingleton<IMediaSegmentProvider, SegmentProvider>();
         services.AddHostedService<Updater>();
     }

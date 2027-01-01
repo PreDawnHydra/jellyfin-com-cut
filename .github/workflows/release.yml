@@ -1,0 +1,56 @@
+name: Release
+# Push a tag such as v1.2.3 and everything people install is built, tested and published.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      IMAGE: ghcr.io/predawnhydra/com-cut
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Plugin, with the list Jellyfin's catalog reads
+        run: |
+          dotnet publish plugin/Jellyfin.Plugin.ComCut -c Release -o dist
+          older=()
+          if gh release view --json tagName; then
+            gh release download -p manifest.json -O previous.json
+            older=(--previous previous.json)
+          fi
+          python3 plugin/package.py --dll dist/Jellyfin.Plugin.ComCut.dll --tag "$TAG" --out release \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "${older[@]}"
+      - name: Scanner, for Intel, AMD and ARM
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx create --use
+          docker buildx build scanner --platform linux/amd64,linux/arm64 --provenance=false --push \
+            -t "$IMAGE:${TAG#v}" -t "$IMAGE:latest"
+      - name: Release
+        run: >
+          gh release create "$TAG" --verify-tag --title "Com-Cut ${TAG#v}" --notes-file release/notes.md
+          release/com-cut-plugin-*.zip release/manifest.json docker-compose.yml examples/jellyfin-and-com-cut.yml
+  links:
+    # The same as a newcomer again, now with what was really published.
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 plugin/test/check.py --catalog "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.json"

@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -38,13 +39,20 @@ def _clock(t: float) -> str:
 
 def serve(args) -> None:
     from .library import Library
-    from .service import Service
+    from .service import Service, whoami
     from .web import make_server
 
     try:
         os.nice(15)  # never compete with Jellyfin for the processor
     except OSError:
         pass
+    try:
+        args.data.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=args.data):
+            pass
+    except OSError as exc:
+        sys.exit(f"comcut: cannot write to the data folder {args.data} as user {whoami()} ({exc.strerror}). "
+                 "Give that user the folder, or use a Docker volume as in the sample compose file.")
     library = Library(args.data, _settings())
     service = Service(library, args.recordings, int(_number("COMCUT_THREADS", 2)), _number("COMCUT_SETTLE", 120))
     server = make_server((args.host, args.port), library, service)

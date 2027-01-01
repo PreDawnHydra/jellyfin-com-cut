@@ -1,6 +1,7 @@
 """Fingerprints, clock repair, the library and the web API."""
 
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -10,6 +11,7 @@ import pytest
 from helpers import Tape
 
 from comcut import fingerprint, media
+from comcut.__main__ import main
 from comcut.detect import Settings
 from comcut.export import keep
 from comcut.library import Library, clean_breaks, series_of
@@ -163,6 +165,75 @@ def test_an_update_judges_again(setup, monkeypatch):
     again.close()
 
 
+def test_padding_told_by_jellyfin(setup):
+    library, service, _ = setup
+    rows = sorted(library.all(), key=lambda r: r["path"])
+    # The first recording ran from a minute before the hour until three minutes after the half hour.
+    tape = Tape(20).show(60).ads(30).show(600).ads(30, 30, 30, 30).show(1050).ads(30).show(120)
+    f = tape.features()
+    rid, end = rows[0]["id"], 1_800_000_000 + 180
+    library.db.execute("UPDATE recordings SET mtime = ? WHERE id = ?", (end, rid))
+    f.save(library.features_file(rid))
+    kinds = lambda r: {b["kind"] for b in library.breaks_of(library.get(r))}
+    early = library.settings.for_recording(end, f.duration)
+    assert library.padding() is None and early.pre_padding == early.post_padding == 0
+    assert set(library.set_padding(60, 180)) == {r["id"] for r in rows}
+    assert library.padding() == {"pre": 60, "post": 180, "by_hand": False}
+    library.judge(rid, f)
+    kept = library._settings_for(library.get(rid))
+    assert (kept.pre_padding, kept.post_padding) == (60, 180)
+    # A later change is for later recordings: this one was made with the old padding.
+    assert set(library.set_padding(0, 600)) == {r["id"] for r in rows[1:]}
+    kept = library._settings_for(library.get(rid))
+    assert (kept.pre_padding, kept.post_padding) == (60, 180) and kinds(rid)
+    for bad in ((-1, 0), (0, 1e9), (None, 0), ("60", 0), (True, 0), (float("nan"), 0)):
+        with pytest.raises(ValueError):
+            library.set_padding(*bad)
+    library.close()
+    again = Library(library.data, Settings())
+    assert again.padding() == {"pre": 0, "post": 600, "by_hand": False}
+    again.close()
+    by_hand = Library(library.data, Settings(pre_padding=30))
+    assert by_hand.set_padding(60, 180) == [] and by_hand.padding() == {"pre": 30, "post": 0, "by_hand": True}
+    by_hand.close()
+
+
+def test_padding_that_arrives_late_is_used_for_what_is_there(setup, monkeypatch):
+    library, service, _ = setup
+    judged = []
+    monkeypatch.setattr(service, "reconsider", judged.append)
+    service.second_look.update(library.set_padding(60, 180))
+    service.look_again()
+    assert sorted(x for s in judged for x in s) == sorted(r["id"] for r in library.all())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_no_permission_is_explained(setup):
+    library, service, folder = setup
+    shows = folder / "Shows"
+    shows.chmod(0)
+    try:
+        service.scan()
+        assert not service.folder_ok and "user" in service.folder_problem
+        assert all(r["status"] == "done" for r in library.all())
+    finally:
+        shows.chmod(0o755)
+    service.scan()
+    assert service.folder_ok and service.folder_problem == ""
+    film = folder / "Movies/Film/Film.ts"
+    film.chmod(0)
+    row = next(r for r in library.all() if "Film" in r["path"])
+    service.analyse(row)
+    assert library.get(row["id"])["status"] == "failed" and "may not read" in library.get(row["id"])["error"]
+
+
+def test_a_data_folder_that_cannot_be_written_is_explained(tmp_path, monkeypatch):
+    (tmp_path / "data").write_text("not a folder")
+    monkeypatch.setattr("sys.argv", ["comcut", "serve", "--data", str(tmp_path / "data"), "--recordings", str(tmp_path), "--port", "0"])
+    with pytest.raises(SystemExit, match="cannot write to the data folder"):
+        main()
+
+
 def test_path_matching(setup):
     library, _, _ = setup
     path = "/media/Recordings/Shows/A Show/Season 1/A Show S01E02.ts"
@@ -216,6 +287,14 @@ def test_api(web):
     assert reply["ready"] and reply["segments"] == [{"start": 5, "end": 50}]
     assert call(f"/api/recordings/{rid}/breaks", "DELETE", None, ours)[0] == 200
     assert call(f"/api/recordings/{rid}")[1]["corrected"] is False
+    status = call("/api/status")[1]
+    assert status["app"] == "com-cut" and status["recordings"] == 3 and status["failed"] == 0 and status["padding"] is None
+    assert call("/api/padding", "PUT", {"pre": 60, "post": 180})[0] == 403
+    for bad in (None, [], {}, {"pre": 60}, {"pre": "x", "post": 1}):
+        assert call("/api/padding", "PUT", bad, ours)[0] == 400
+    assert call("/api/padding", "PUT", {"pre": 1, "post": 1}, {**ours, "Transfer-Encoding": "chunked"})[0] == 400
+    assert call("/api/padding", "PUT", {"pre": 60, "post": 180}, ours)[0] == 200
+    assert call("/api/changes?since=0")[1]["padding"] == {"pre": 60, "post": 180, "by_hand": False}
     assert call("/api/segments?path=/media/nothing.ts")[1] == {"known": False, "ready": False, "segments": []}
 
 
