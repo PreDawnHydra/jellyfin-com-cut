@@ -106,6 +106,10 @@ Graphite and Silver. Menu, Keyboard shortcuts lists all keys.
 | Reviewed | Confirmed or changed by you. Later analyses do not change it |
 | Breaks deleted | The breaks were removed from the file |
 
+To add a break, drag over an empty part of the Breaks row, or right-click where it starts. Right-click also
+offers the other actions for a break or a position. With **Snap** on, the playhead and the edges of breaks snap to
+breaks and detected cuts; hold Alt to move them freely.
+
 With **Skip breaks** on, playback passes over every break, as Jellyfin does. Turn it off to play the breaks.
 
 On a phone the interface is reduced to the library, playback and switching breaks on and off.

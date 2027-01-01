@@ -23,6 +23,7 @@ export function gate(setup) {
     const box = el("dialog", { class: "gate glass", "aria-labelledby": "gate" }, el("form", { onsubmit: async (e) => {
       e.preventDefault();
       send.disabled = true;
+      send.textContent = setup ? "Creating account" : "Signing in";
       problem.textContent = "";
       try {
         const values = fields.values(), password = setup ? matching(values) : values.password;
@@ -34,6 +35,7 @@ export function gate(setup) {
       } catch (x) {
         problem.textContent = x instanceof TypeError ? "Scanner not responding." : x.message;
         send.disabled = false;
+        send.textContent = setup ? "Create account" : "Sign in";
         fields.last().select();
       }
     } }, el("div", { class: "brand" }, document.querySelector("#bar .brand svg").cloneNode(true), el("span", {}, "Com-Cut")),

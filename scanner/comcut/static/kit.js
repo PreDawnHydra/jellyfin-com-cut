@@ -126,6 +126,48 @@ export function ask({ title, body, action, cancel = "Cancel", danger = false }) 
   });
 }
 
+let shut = null; // closes the open menu
+
+/** A menu at a spot. Items: { text, key, work, disabled, checked } or null for a line. Empty ones are left out. */
+export function menu(x, y, items) {
+  shut?.();
+  const back = document.activeElement, list = items.filter((i) => i !== false && i !== undefined);
+  const lines = list.filter((i, n) => i || (n && list[n - 1] && list.slice(n).some(Boolean))); // no lines at the ends, or two in a row
+  const box = el("div", { class: "popover glass context", role: "menu" }, lines.map((i) => (i
+    ? el("button", { type: "button", class: "item", role: i.checked === undefined ? "menuitem" : "menuitemcheckbox", "aria-checked": i.checked === undefined ? undefined : String(i.checked), disabled: i.disabled, onclick: () => { close(); i.work(); } },
+      el("i", {}, i.checked && icon("check")), el("span", {}, i.text), i.key && el("small", {}, i.key))
+    : el("hr"))));
+  const close = () => {
+    shut = null;
+    box.remove();
+    removeEventListener("pointerdown", outside, true);
+    removeEventListener("keydown", key, true);
+    for (const name of ["wheel", "resize", "blur", "hashchange"]) removeEventListener(name, close);
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  };
+  const outside = (e) => { if (!box.contains(e.target)) close(); };
+  const key = (e) => {
+    const all = [...box.querySelectorAll("button:not(:disabled)")], at = all.indexOf(document.activeElement);
+    const go = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[e.key];
+    if (e.key === "Escape" || e.key === "Tab") close();
+    else if (go !== undefined) all.at(go % all.length)?.focus();
+    else if (e.key !== "Enter" && e.key !== " ") return;
+    else if (at >= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  box.addEventListener("contextmenu", (e) => e.preventDefault());
+  document.body.append(box);
+  box.style.left = `${Math.max(8, Math.min(x, innerWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${Math.max(8, y + box.offsetHeight + 8 > innerHeight ? y - box.offsetHeight : y)}px`;
+  box.tabIndex = -1;
+  box.focus({ preventScroll: true });
+  addEventListener("pointerdown", outside, true);
+  addEventListener("keydown", key, true);
+  for (const name of ["wheel", "resize", "blur", "hashchange"]) addEventListener(name, close);
+  shut = close;
+}
+
 /** Labeled fields: { name, label, type, value, autocomplete } or, to choose from, { name, label, value, options }. */
 export function inputs(list) {
   const made = list.map(({ name, label, options, value = "", ...props }) => {

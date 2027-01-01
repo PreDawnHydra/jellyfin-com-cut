@@ -250,6 +250,11 @@ def test_what_is_stored(book, tmp_path):
     assert stat.S_IMODE((tmp_path / "accounts.db").stat().st_mode) == 0o600
 
 
+def test_sign_in_does_not_wait_for_the_disk(book):
+    assert book.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert book.db.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+
+
 def test_last_administrator(book):
     ann = book.first("Ann", WORD)
     with pytest.raises(ValueError, match="administrator"):

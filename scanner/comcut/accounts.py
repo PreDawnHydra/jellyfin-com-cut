@@ -100,6 +100,8 @@ class Accounts:
         self.db = sqlite3.connect(file, check_same_thread=False, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")  # waiting for the disk takes seconds on a busy NAS
         self.db.executescript(_SCHEMA)
         self.hashing = threading.Semaphore(2)  # every check takes 16 MB and a while
         self.failures: dict[tuple[str, str], tuple[int, float]] = {}  # (address, name): how many, and when it may go on
