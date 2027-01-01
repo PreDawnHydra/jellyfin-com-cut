@@ -82,6 +82,9 @@ best break in each. What is left is turned into a percentage that ranks breaks s
 measured probability. Below the limit (`COMCUT_MIN_CONFIDENCE`, 0.6) a break appears on the review
 page as doubtful and players never hear about it.
 
+There is one more brake: if more than half of a recording would be commercials and no station logo
+confirms it, show and adverts were probably mixed up. Then all its breaks become doubtful.
+
 ## Padding
 
 A recording that starts early holds the end of the previous programme. Programmes begin and end on

@@ -95,6 +95,13 @@ def test_a_captioned_advert_is_still_an_advert():
     assert close(breaks(detect(tape.features())), [(400, 550)])
 
 
+@pytest.mark.parametrize("logo", [True, False])
+def test_a_recording_of_mostly_adverts_is_doubted_without_a_logo(logo):
+    tape = Tape(logo=logo).show(180).ads(*[30] * 12).show(200).ads(*[30] * 12).show(160)
+    found = [b for b in detect(tape.features()).breaks if b.end - b.start > 300]
+    assert len(found) == 2 and all((b.confidence >= 0.6) == logo for b in found)
+
+
 def test_captioned_adverts_count_where_they_are_usual():
     # On this channel most adverts are captioned like the show, so that is no reason to doubt one.
     tape = Tape(captions=True).show(400).ads(30, 30, 15, 45, captions=1).show(400).ads(30, 30, 30, captions=1).show(300)

@@ -30,6 +30,7 @@ LOOKS = 14.0  # what the look of one advert says at most
 LEAST_ADS = 60  # seconds of adverts it takes to know what they look like here
 LONG_OFF = 0.04  # what every further second without the station logo adds
 VOICE = 3.0  # what the caption style says about one advert at most
+MOST_ADS = 0.55  # more of a recording than this is not believed to be adverts unless a logo says so
 CAUTION = 0.03  # what every second of a break has to earn where no station logo vouches for it
 TINTS = 13  # steps on each axis of the colour map
 APART = 300  # seconds around a moment that may not testify about it: more than a break lasts
@@ -683,6 +684,11 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
         confidence = float(1 - np.exp(-max(gain, 0) / 7))
         breaks.append(Break(start, end, round(min(confidence, 0.99), 3), "commercial",
                             [nodes[k].time for k in path], _explain(looks, repeats, nodes, i, j, path, spots, quiet)))
+    if f.duration > 900 and looks.logo_weight < 0.3 and sum(b.end - b.start for b in breaks) > MOST_ADS * f.duration:
+        # Most likely show and adverts were mixed up. Better to ask than to skip the wrong half.
+        for b in breaks:
+            b.confidence = min(b.confidence, 0.5)
+            b.reasons.append("but most of this recording would be adverts")
     if settings.mark_padding:
         breaks = _neighbours(breaks, f.duration, settings)
     return Result(breaks, moments, fixed + silent + seen + 0.2 * logo, counts)
