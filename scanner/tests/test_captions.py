@@ -1,9 +1,12 @@
 """The caption reader, on a transport stream put together by hand."""
 
+import time
+
 import numpy as np
 
 from comcut import captions
 from comcut.media import Probe
+from comcut.stream import packets
 
 FPS = 30000 / 1001
 PID = 0x31
@@ -81,6 +84,16 @@ def test_damaged_packets(tmp_path):
     for at in sorted(rng.integers(0, len(data) - 5000, 25), reverse=True):
         del data[at : at + int(rng.integers(1, 700))]  # the packet grid shifts as well
     check(*read(tmp_path, bytes(data), 80))
+
+
+def test_thousands_of_interruptions_stay_quick(tmp_path):
+    data = np.frombuffer(stream(PROGRAMME) * 8, np.uint8)
+    lost = np.random.default_rng(5).integers(0, len(data), 2000)
+    path = tmp_path / "x.ts"
+    path.write_bytes(np.delete(data, lost).tobytes())
+    began = time.monotonic()
+    whole = sum(len(rows) for rows in packets(path))
+    assert whole > 0.5 * len(data) / 188 and time.monotonic() - began < 5
 
 
 def test_no_captions_is_unknown_and_not_silence(tmp_path):

@@ -26,13 +26,17 @@ def packets(path, block: int = 40000):
                     yield rows[:good]
                     at += good * PACKET
                 if len(wrong):
-                    window = np.frombuffer(data, np.uint8, len(data) - at, at)
-                    if len(window) < 5 * PACKET:
+                    left = len(data) - at
+                    if left < 5 * PACKET:
                         break
-                    beat = np.all([window[k * PACKET : len(window) - (4 - k) * PACKET] == 0x47 for k in range(5)], axis=0)
-                    beat[0] = False
-                    found = np.flatnonzero(beat)
-                    at += int(found[0]) if len(found) else max(len(window) - 5 * PACKET, 1)
+                    for reach in (min(left, 50 * PACKET), left):  # nearly always it is close by
+                        window = np.frombuffer(data, np.uint8, reach, at)
+                        beat = np.all([window[k * PACKET : reach - (4 - k) * PACKET] == 0x47 for k in range(5)], axis=0)
+                        beat[0] = False
+                        found = np.flatnonzero(beat)
+                        if len(found):
+                            break
+                    at += int(found[0]) if len(found) else max(left - 5 * PACKET, 1)
             rest = data[at:]
 
 
