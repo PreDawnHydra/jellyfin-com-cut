@@ -17,7 +17,7 @@ import numpy as np
 
 from .features import LEVEL_RATE, Features
 
-ALGORITHM = 4
+ALGORITHM = 5
 
 # Adverts are sold in these lengths, in seconds. The library adds others when they become common.
 SPOTS = np.array([10, 15, 20, 30, 45, 60, 75, 90, 120, 180], np.float64)
@@ -33,6 +33,7 @@ LONG_OFF = 0.04  # and what every second without it adds
 TURN = 5.0  # what a logo says that leaves or returns right at a clear junction
 TURN_SPAN = 8.0  # seconds around the junction to look at
 CLEAR = 0.4  # black or silence, not just a cut
+DOUBT = 3.0  # the outer part of a break has to add more than this, or it is left in as show
 UNSEEN = 5.0  # what counts against a piece of show between two breaks that never shows the logo
 VOICE = 3.0  # what the caption style says about one advert at most
 MOST_ADS = 0.55  # more of a recording than this is not believed to be adverts unless a logo says so
@@ -530,7 +531,8 @@ def _voice_score(own: np.ndarray, other: np.ndarray, odds: tuple[float, float]) 
     return odds[0] * (1 - np.exp(-own / 12)) + odds[1] * (1 - np.exp(-other / 5))
 
 
-def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo: np.ndarray, voices, bonus: np.ndarray, spots: np.ndarray):
+def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo: np.ndarray, voices, bonus: np.ndarray, spots: np.ndarray,
+            doubt: float = 0.0):
     """The best set of breaks. Returns [(first junction, last junction, gain, inner junctions)]."""
     times = np.array([j.time for j in junctions])
     rarity = np.array([j.rarity for j in junctions])
@@ -617,13 +619,30 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
     chosen = []
     if ended[j] <= 0:
         return chosen
-    while j >= 0:
-        i, before = came[j]
+
+    def inside(i: int, j: int) -> list[int]:
         path, k = [], j
         while back[i, k] != i:
             k = int(back[i, k])
             path.append(k)
-        chosen.append((int(i), int(j), float(gain[i, j]), path[::-1]))
+        return path[::-1]
+
+    while j >= 0:
+        i, before = came[j]
+        path = inside(i, j)
+        # Skipping a scene is worse than showing an advert. So where the outer part of a break is not
+        # as long as an advert, could as well be show, and the break ends just as clearly without it,
+        # it stays in.
+        least = gain[i, j] - doubt
+        while path and doubt:
+            shorter = [(gain[a, b], a, b) for a, b, old, k in ((i, path[-1], j, path[-1]), (path[0], j, i, path[0]))
+                       if strength[k] >= strength[old] and gain[a, b] > max(least, 0)
+                       and np.abs(abs(times[old] - times[k]) - spots).min() > 0.8]
+            if not shorter:
+                break
+            _, i, j = max(shorter)
+            path = inside(i, j)
+        chosen.append((int(i), int(j), float(gain[i, j]), path))
         j = int(before)
     return chosen[::-1]
 
@@ -686,7 +705,8 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
         silent = captions.silence(logo, show & ours)
         points = [[nodes[k].time for k in (i, *path, j)] for i, j, _, path in chosen]
         odds = captions.odds([x for p in points for x in zip(p, p[1:])], show & ours)
-        again = _search(nodes, fixed + silent, seen, logo, (captions.own, captions.other, odds), bonus, spots)
+        facts = nodes, fixed + silent, seen, logo, (captions.own, captions.other, odds), bonus, spots
+        again = _search(*facts)
         same = [(a[0], a[1]) for a in again] == [(a[0], a[1]) for a in chosen]
         chosen = again
         if same:
@@ -695,13 +715,17 @@ def detect(f: Features, settings: Settings | None = None, repeats: list[Repeat] 
     quiet = silent < 0
     breaks = []
     luck = _luck(nodes, spots) if chosen else 0.0
-    for i, j, gain, path in chosen:
+
+    def proof(i: int, j: int, gain: float, path: list[int]) -> float:
+        return gain - min(luck, max(_timing(nodes, i, j, path, spots), 0.0))
+
+    for whole, (i, j, gain, path) in zip(chosen, _search(*facts, doubt=DOUBT)):
         a, b = nodes[i], nodes[j]
         start, end = _over_gaps(float(a.start), float(b.end), f.gaps)
         if end - start < settings.min_break:
             continue
-        gain -= min(luck, max(_timing(nodes, i, j, path, spots), 0.0))
-        confidence = float(1 - np.exp(-max(gain, 0) / 7))
+        # Leaving a doubtful part out does not make the rest any surer.
+        confidence = float(1 - np.exp(-max(min(proof(*whole), proof(i, j, gain, path)), 0) / 7))
         breaks.append(Break(start, end, round(min(confidence, 0.99), 3), "commercial",
                             [nodes[k].time for k in path], _explain(looks, repeats, nodes, i, j, path, spots, quiet)))
     if f.duration > 900 and looks.logo_weight < 0.3 and sum(b.end - b.start for b in breaks) > MOST_ADS * f.duration:

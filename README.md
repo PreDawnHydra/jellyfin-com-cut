@@ -119,13 +119,15 @@ Measured against breaks marked by eye, in seconds. "Skipped" is programme that w
 by mistake, "missed" is adverts left in. [Comskip](https://github.com/erikkaashoek/Comskip) ran on the
 same files for comparison.
 
-### The exam
+### The exams
 
-Five channels Com-Cut had never seen, half an hour each. The breaks were marked first, then a frozen
-version was scored once. It did not do well: it had learned to trust a missing station logo too much.
-That was fixed afterwards, so the last column is no longer a blind test.
+Twice, a frozen version was scored once on channels it had never seen, with the breaks marked by eye
+beforehand. It failed both times. The causes were fixed afterwards, so the "Now" column is not a blind
+test.
 
-| Recording | Adverts | Exam, skipped / missed | Comskip | After the fix |
+**First exam**, five channels, half an hour each. Com-Cut trusted a missing station logo too much.
+
+| Recording | Adverts | Exam, skipped / missed | Comskip | Now |
 |---|---|---|---|---|
 | Court talk, SD | 510 | 4.9 / 0.1 | 4.4 / 0 | 0 / 0.1 |
 | Two 1970s sitcoms, SD | 572 | 28 / 0.3 | 58 / 0.1 | 8.9 / 0.3 |
@@ -133,17 +135,32 @@ That was fixed afterwards, so the last column is no longer a blind test.
 | Public television, HD, no adverts at all | 0 | 298 / 0 | 165 / 0 | 195 / 0 |
 | Entertainment news, then a quiz, HD, no logo | 824 | 0 / 824 | 356 / 21 | 0 / 824 |
 
-These captures run across the end of one programme into the next, which a recorder never does. Cut the
-way a recorder makes them, one programme with a minute before and three after, eight of the ten newest
-captures give fifteen recordings, which come to this in total:
+**Second exam**, six other channels, recorded more like a recorder does it. Only the programme itself
+counts. The mark to reach was set before recording: at most 60 seconds skipped in all, at most 30 in any
+one, and at most 10% of the adverts missed. Four of the six came out nearly perfect, but the live show
+alone lost 60 seconds, because it came back from a break without its logo.
+
+| Recording | Adverts | Exam, skipped / missed | Comskip | Now |
+|---|---|---|---|---|
+| Live holiday show, HD | 413 | 60 / 0 | 2.6 / 0.5 | 2.1 / 0 |
+| Sketch comedy, SD | 581 | 0.8 / 0.1 | 13 / 136 | 0.8 / 0.1 |
+| Western film, SD | 586 | 1.1 / 0.1 | 0.2 / 270 | 1.1 / 0.1 |
+| Crime drama, SD | 375 | 0.2 / 0 | 0.2 / 0 | 0.2 / 0 |
+| Children's public television, no adverts at all | 0 | 0.2 / 0 | 73 / 0 | 0.2 / 0 |
+| Local news, HD, signal with some damage | 552 | 29 / 34 | 0 / 552 | 29 / 34 |
+| **Together** | 2,506 | 91 / 35 | 89 / 958 | 33 / 35 |
+
+The captures of the first exam run across the end of one programme into the next, which a recorder never
+does. Cut the way a recorder makes them, one programme with a minute before and three after, they and
+three of the captures below give fifteen recordings, which come to this in total:
 
 | | Skipped | Missed, of 3,587 |
 |---|---|---|
-| The exam version | 289 | 16 |
-| After the fix | 132 | 16 |
+| The version of the first exam | 289 | 16 |
+| The version of the second exam | 132 | 16 |
+| Now | 106 | 16 |
 
-Of those 132 seconds, 68 are the football opening and 38 come from the channel without a logo. Public
-television comes out right.
+Of those 106 seconds, 68 are the football opening. Public television comes out right.
 
 ### Recordings used for development
 
@@ -163,9 +180,9 @@ television comes out right.
 
 Read this with care:
 
-- It is still a small test: sixteen recordings, just under eight hours, from one place and one week.
-- Only the exam column says how Com-Cut does on recordings it has not met before. A new exam on other
-  channels is needed to say the same about the current version.
+- It is still a small test: twenty-two recordings, just under eleven hours, from one place and one week.
+- Only the exam columns say how Com-Cut does on recordings it has not met before. The current version has
+  not sat an exam yet.
 - Comskip ran with one general settings file. Tuned per channel it would do better. Its times were shifted
   by up to three seconds per file to whatever suits it best. It knows nothing about padding, and in the
   two 1960s episodes the neighbouring programmes count as adverts.
@@ -183,7 +200,7 @@ Read this with care:
 - Captions are only read from transport streams (`.ts`), not from other containers.
 - The new broadcast standard (ATSC 3) can only be judged by its picture: ffmpeg does not decode its sound.
 - An opening without the station logo can still be taken for part of a break, above all at the very start
-  of a recording and in live sport. Setting the padding correctly prevents most of this.
+  of a recording and in live programmes. Setting the padding correctly prevents most of this.
 - A file with two different programmes in it can go wrong badly. Com-Cut expects one per recording.
 
 ## Development

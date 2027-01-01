@@ -61,6 +61,9 @@ searches all of them exactly, using dynamic programming. A break is modelled as 
 - Every break has a fixed cost, so weak hints alone never create one. Where no logo vouches for a
   break, every second of it costs something as well, because losing a scene is worse than seeing an
   advert.
+- The search may end up nearly undecided about the outer part of a break. If that part is not as long as
+  an advert, and the break can end just as clearly without it, it stays in. This is checked last, and it
+  never makes the rest of the break look surer.
 
 From the first answer Com-Cut learns the look of this show: its colours, loudness, pace and picture
 shape inside and outside the breaks. Then it searches again, up to four rounds. Earlier episodes of

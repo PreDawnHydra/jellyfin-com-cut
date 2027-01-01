@@ -104,6 +104,14 @@ def test_an_opening_without_the_logo_is_still_the_show():
     assert len(found) == 1 and abs(found[0].start - 500) < 1 and abs(found[0].end - 620) < 1
 
 
+@pytest.mark.parametrize("length", [23.4, 38.3])
+def test_a_doubtful_scene_after_a_break_stays_in(length):
+    """It looks different and has no logo or captions yet, but no advert is this long."""
+    tape = Tape(captions=True).show(400).ads(30, 30, 15, 30, 15, 30)
+    tape.show(length, logo=False, colour=25, captions=0, fade=False).show(600)
+    assert close(breaks(detect(tape.features())), [(400, 550)])
+
+
 def test_credits_without_the_logo_are_still_the_show():
     tape = Tape().show(600).show(18, logo=False)
     for scene in (22, 37, 27, 52):
