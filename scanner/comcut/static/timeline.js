@@ -3,6 +3,7 @@
 import { button, clock, el, length, store } from "./kit.js";
 
 const TILE = 96, SNAP = 9, CLOSEST = 8; // pixels, pixels, seconds
+const CLOSE = 1.5; // pixels per second from which the detected cuts can be told apart
 const STEPS = [0.4, 1, 2, 5];
 const TICKS = [1, 2, 5, 10, 30, 60, 120, 300, 600, 900, 1800, 3600];
 
@@ -31,7 +32,7 @@ export class Timeline extends EventTarget {
     this.lanes = el("div", { class: "lanes" }, canvas("ruler"), this.blocks, canvas("video"), canvas("audio"), canvas("signal"), this.tints, this.cursor);
     this.map = el("div", { class: "map", hidden: this.simple }, el("div", { class: "marks" }), el("div", { class: "window" }));
     this.zoom = el("input", { type: "range", min: 0, max: 100, value: 0, "aria-label": "Zoom", oninput: () => this.zoomTo(this.zoom.value / 100, this.time) });
-    this.snapButton = button("Snap", () => this.setSnap(!this.snap), { icon: "magnet", kind: "quiet", title: "Snap to detected cuts", "aria-pressed": String(this.snap) });
+    this.snapButton = button("Snap", () => this.setSnap(!this.snap), { icon: "magnet", kind: "quiet", title: "Snap to breaks and detected cuts", "aria-pressed": String(this.snap) });
     const names = ["", "Breaks", "Video", "Audio", "Detection"].map((n) => el("span", {}, n));
     this.tools = el("div", { class: "tools" });
     this.node = el("section", { class: "timeline glass panel", "aria-label": "Timeline" },
@@ -42,6 +43,7 @@ export class Timeline extends EventTarget {
     this.lanes.addEventListener("pointermove", (e) => this.point(e));
     this.lanes.addEventListener("pointerleave", () => { this.hover.hidden = true; });
     this.lanes.addEventListener("dblclick", (e) => { const b = this.breakAt(e); if (b) this.emit("seek", { t: b.start, done: true }); });
+    this.lanes.addEventListener("contextmenu", (e) => this.context(e));
     this.lanes.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
     this.map.addEventListener("pointerdown", (e) => this.pan(e));
   }
@@ -121,11 +123,6 @@ export class Timeline extends EventTarget {
 
   fit() { this.show(0, this.duration); }
 
-  reveal(a, b) {
-    const span = this.view[1] - this.view[0];
-    if (a < this.view[0] || b > this.view[1]) this.show((a + b) / 2 - Math.max(span, (b - a) * 1.5) / 2, Math.max(span, (b - a) * 1.5));
-  }
-
   wheel(e) {
     if (this.simple) return;
     if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -164,7 +161,7 @@ export class Timeline extends EventTarget {
   breakAt(e) { return this.breaks.find((b) => b.uid === Number(e.target.closest?.("[data-uid]")?.dataset.uid)); }
 
   press(e) {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.ctrlKey) return; // on a Mac, Ctrl and a click open the menu
     const grip = e.target.closest("[data-side]"), b = this.breakAt(e);
     this.hover.hidden = true;
     if (grip && b && !this.simple && !this.locked) {
@@ -172,27 +169,63 @@ export class Timeline extends EventTarget {
       const side = grip.dataset.side;
       this.emit("select", b.uid);
       this.emit("grab", { uid: b.uid, side });
-      const edge = b[side];
       let moved = false;
-      const offset = this.at(e) - edge;
+      const offset = this.at(e) - b[side], points = this.points(side, b);
       return this.follow(e, this.lanes, (ev) => {
         if (!moved && Math.abs(ev.clientX - e.clientX) < 2) return;
         moved = true;
-        this.emit("edge", { uid: b.uid, side, t: this.snapped(this.at(ev) - offset, side, ev.altKey) });
-      }, () => this.emit("drop", { uid: b.uid, side, moved }));
+        this.emit("edge", { uid: b.uid, side, t: this.snapped(this.at(ev) - offset, points, ev) });
+      }, () => { this.release(); this.emit("drop", { uid: b.uid, side, moved }); });
     }
     if (b && !this.simple) return this.emit("select", b.uid);
-    const go = (ev) => this.emit("seek", { t: this.at(ev), done: false });
+    const draws = e.target === this.blocks && !this.simple && !this.locked;
+    const points = this.points(draws ? "both" : null), to = (ev) => this.snapped(this.at(ev), points, ev);
+    if (draws) return this.sketch(e, to);
+    const go = (ev) => this.emit("seek", { t: to(ev), done: false });
     go(e);
-    return this.follow(e, this.lanes, go, (ev) => this.emit("seek", { t: this.at(ev), done: true }));
+    return this.follow(e, this.lanes, go, (ev) => { const t = to(ev); this.release(); this.emit("seek", { t, done: true }); });
   }
 
-  snapped(t, side, free) {
-    if (!this.snap || free) return t;
-    const points = [...(this.record.junctions || []).map((j) => (side === "start" ? j[0] : j[1])), this.time];
-    const near = points.reduce((best, p) => (Math.abs(p - t) < Math.abs(best - t) ? p : best), Infinity);
-    return Math.abs(near - t) * this.scale <= SNAP ? near : t;
+  /** Dragging over an empty part of the breaks draws a new one. A click only moves the playhead. */
+  sketch(e, to) {
+    const from = to(e);
+    let moved = false;
+    this.follow(e, this.lanes, (ev) => {
+      if (!moved && Math.abs(ev.clientX - e.clientX) < 4) return;
+      this.emit("sketch", { from, to: to(ev), first: !moved });
+      moved = true;
+    }, () => {
+      this.release();
+      if (moved) this.emit("sketched"); else this.emit("seek", { t: from, done: true });
+    });
   }
+
+  context(e) {
+    if (this.simple) return;
+    e.preventDefault();
+    this.hover.hidden = true;
+    const t = e.clientX || e.clientY ? this.snapped(this.at(e), this.points(null), e) : this.time; // opened with the keyboard
+    this.release();
+    this.emit("menu", { t, uid: this.breakAt(e)?.uid, x: e.clientX, y: e.clientY });
+  }
+
+  /** What can be snapped to: as the start, the end or either of a break, or as the playhead. */
+  points(side, moving) {
+    if (!this.snap || this.simple) return [];
+    const edges = this.breaks.filter((b) => b !== moving).flatMap((b) => [b.start, b.end]);
+    const cuts = side || this.scale > CLOSE ? this.record.junctions || [] : []; // the playhead must stay free to move
+    const own = moving && Math.abs(this.time - moving[side]) < 0.05; // the playhead may still be where this edge was
+    return [...edges, ...cuts.flatMap(([a, b]) => (side === "start" ? [a] : side === "end" ? [b] : [a, b])), ...(side && !own ? [this.time] : [])];
+  }
+
+  snapped(t, points, { altKey }) {
+    const near = altKey ? Infinity : points.reduce((best, p) => (Math.abs(p - t) < Math.abs(best - t) ? p : best), Infinity);
+    const caught = Math.abs(near - t) * this.scale <= SNAP;
+    this.cursor.classList.toggle("caught", caught);
+    return caught ? near : t;
+  }
+
+  release() { this.cursor.classList.remove("caught"); }
 
   point(e) {
     if (this.simple || e.pointerType === "touch" || e.buttons) { this.hover.hidden = true; return; }
@@ -279,12 +312,13 @@ export class Timeline extends EventTarget {
   }
 
   drawBlocks() {
+    this.blocks.classList.toggle("free", !this.locked && !this.simple);
     const marks = (list) => list.map((b) => {
       const left = Math.max(-4, this.x(b.start)), right = Math.min(this.width + 4, this.x(b.end));
       return right < 0 || left > this.width ? null : { b, left, width: Math.max(2, right - left) };
     }).filter(Boolean);
     const seen = marks(this.breaks);
-    const kind = (b) => `${b.kind === "commercial" ? "" : "other "}${b.on ? "" : "off "}${b.uid === this.selected ? "on" : ""}`;
+    const kind = (b) => `${b.kind === "commercial" ? "" : "other "}${b.on ? "" : "off "}${b.open ? "open " : ""}${b.uid === this.selected ? "on" : ""}`;
     this.blocks.replaceChildren(...seen.map(({ b, left, width }) => el("div", { class: `block ${kind(b)}`, style: `left:${left}px;width:${width}px`, data: { uid: b.uid }, title: `${b.label} ${clock(b.start)}–${clock(b.end)}` },
       width > 36 && el("span", {}, length(b.end - b.start)), el("i", { data: { side: "start" } }), el("i", { data: { side: "end" } }))));
     this.tints.replaceChildren(...seen.map(({ b, left, width }) => el("div", { class: `tint ${kind(b)}`, style: `left:${left}px;width:${width}px`, data: b.uid === this.selected ? { uid: b.uid } : {} },
@@ -349,7 +383,7 @@ export class Timeline extends EventTarget {
       g.fillStyle = color;
       g.fill();
     }
-    if (this.scale > 1.5) { // close enough to tell the detected cuts apart
+    if (this.scale > CLOSE) {
       g.fillStyle = this.colors.ink;
       for (const [a, b, strength] of this.record.junctions || []) {
         const x = this.x((a + b) / 2);

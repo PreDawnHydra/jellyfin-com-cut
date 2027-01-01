@@ -1,6 +1,6 @@
 // The editor: watch a recording, check its breaks, correct them, and delete them from the file.
 
-import { ask, button, call, clock, el, fillIn, icon, length, parseClock, store, toast, toggle } from "./kit.js";
+import { ask, button, call, clock, el, fillIn, icon, length, menu, parseClock, store, toast, toggle } from "./kit.js";
 import { chip, codeOf, nameOf } from "./library.js";
 import { Player } from "./player.js";
 import { Timeline } from "./timeline.js";
@@ -69,6 +69,7 @@ export class Editor {
     this.state = state;
     const data = await call(`recordings/${this.id}`);
     if (this.closed) return;
+    if (this.dirty) { this.state = null; return; } // edited meanwhile: that must not be overwritten
     const replaced = data.duration !== was.duration || data.recorded !== was.recorded || was.status !== data.status;
     if (was.edit && !data.edit && data.edited && data.recorded !== was.recorded) toast(`Breaks deleted. New length ${length(data.duration)}.`);
     this.record = data;
@@ -139,6 +140,19 @@ export class Editor {
     this.line.addEventListener("grab", () => { this.before = JSON.stringify(this.breaks); });
     this.line.addEventListener("edge", (e) => this.drag(e.detail));
     this.line.addEventListener("drop", (e) => this.drop(e.detail));
+    this.line.addEventListener("sketch", (e) => this.sketch(e.detail));
+    this.line.addEventListener("sketched", () => this.sketched());
+    this.line.addEventListener("menu", ({ detail: { t, uid: id, x, y } }) => {
+      this.player.pause();
+      this.go(t);
+      this.menu(x, y, this.breaks.find((b) => b.uid === id) ?? this.under(t));
+    });
+    this.screen.addEventListener("contextmenu", (e) => {
+      if (this.simple || e.target.closest(".overlay")) return;
+      e.preventDefault();
+      this.player.pause();
+      this.menu(e.clientX, e.clientY, this.under(this.position));
+    });
     this.line.addEventListener("film", () => { if (!this.player.covered(this.position)) this.still.hidden = !this.line.paint(this.still, this.position); });
     this.line.open(r);
     this.position = 0;
@@ -174,9 +188,10 @@ export class Editor {
     return this.breaks;
   }
 
+  /** What playback skips. A new break is played until its end was set: that is how its end is found. */
   skips() {
     const out = [];
-    for (const b of this.breaks.filter((x) => x.on)) {
+    for (const b of this.breaks.filter((x) => x.on && !x.open)) {
       if (out.length && b.start - out.at(-1)[1] < 1) out.at(-1)[1] = Math.max(out.at(-1)[1], b.end);
       else out.push([b.start, b.end]);
     }
@@ -191,6 +206,7 @@ export class Editor {
       const main = el("button", { type: "button", "aria-current": b.uid === this.selected ? "true" : undefined, onclick: () => { this.select(b.uid); this.go(b.start); } },
         el("i", { class: `badge ${b.kind === "commercial" ? "" : "other"} ${b.on ? "" : "off"}` }, b.number ? String(b.number) : ""),
         el("span", {}, el("b", {}, clock(b.start)), el("small", {}, state || KIND[b.kind])), el("em", {}, length(b.end - b.start)));
+      if (!this.simple) main.addEventListener("contextmenu", (e) => { e.preventDefault(); this.menu(e.clientX || main.getBoundingClientRect().right, e.clientY || main.getBoundingClientRect().top, b, false); });
       return el("li", {}, main, this.simple && toggle("", b.on, (v) => this.skip(b, v), { "aria-label": `Skip ${b.label}`, disabled: this.locked }));
     }) : [el("li", { class: "soft none" }, this.record.edited ? "Breaks deleted from this recording." : "No breaks")]));
     this.list.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
@@ -198,7 +214,7 @@ export class Editor {
 
   drawInspector() {
     const b = this.choice, off = { disabled: this.locked };
-    for (const t of this.tools) t.disabled = !b || this.locked;
+    for (const [n, t] of this.tools.entries()) t.disabled = this.locked || !(n < 2 ? this.breaks.length : b);
     if (!b) return fillIn(this.info, el("h2", {}, "Inspector"), el("p", { class: "soft" }, this.breaks.length ? "No break selected" : "No breaks"), this.recording());
     const edge = (side, text) => {
       const field = el("input", { type: "text", value: clock(b[side], 2), ...off, spellcheck: false, autocomplete: "off", "aria-label": text,
@@ -236,7 +252,8 @@ export class Editor {
     if (this.busy) return this.app.actions([]);
     this.undoButton.disabled = !this.past.length;
     this.redoButton.disabled = !this.future.length;
-    if (this.dirty) {
+    if (this.saving) list.push(button("Saving", null, { kind: "main", disabled: true }));
+    else if (this.dirty) {
       list.push(el("span", { class: "soft wide" }, "Unsaved changes"), button("Discard", () => this.discard(), { kind: "quiet" }), button("Save", () => this.save(), { kind: "main" }));
     } else {
       const some = this.breaks.some((b) => b.on);
@@ -317,6 +334,7 @@ export class Editor {
   }
 
   preview(b) {
+    if (b.open) { b.open = false; this.draw(); }
     this.skipSwitch.querySelector("input").checked = true;
     this.player.setSkipping(true);
     this.go(b.start > 4 ? b.start - 4 : b.end);
@@ -328,7 +346,9 @@ export class Editor {
   select(id) {
     if (id === this.selected) return;
     this.selected = id;
+    for (const b of this.breaks) if (b.uid !== id) b.open = false;
     this.line.set(this.breaks, id);
+    this.player.setSkips(this.skips());
     this.drawList();
     this.drawInspector();
   }
@@ -350,6 +370,7 @@ export class Editor {
     const low = side === "start" ? Math.max(0, ...others.filter((x) => x.end <= b.start + 0.01).map((x) => x.end)) : b.start + 0.5;
     const high = side === "start" ? b.end - 0.5 : Math.min(this.record.duration, ...others.filter((x) => x.start >= b.end - 0.01).map((x) => x.start));
     const to = round(Math.max(low, Math.min(high, t)));
+    if (side === "end") b.open = false;
     if (to === b[side]) return;
     b[side] = to;
     b.confidence = null;
@@ -387,11 +408,28 @@ export class Editor {
 
   skip(b, on) { this.change(() => { b.on = on; }); }
 
-  setEdge(side) {
-    const b = this.choice, t = this.position;
-    if (!b) return;
-    if (side === "start" ? t > b.end - 0.5 : t < b.start + 0.5) return toast(side === "start" ? "The playhead is after the end of the break." : "The playhead is before the start of the break.", true);
-    this.change(() => this.place(b, side, t));
+  /** The break at a moment. */
+  under(t) {
+    const here = this.breaks.filter((b) => t >= b.start - 0.01 && t < b.end);
+    return here.find((b) => b.on) ?? here[0];
+  }
+
+  /** Whether an edge of a break can be moved to a moment, with no other break in between. */
+  reaches(b, side, t) {
+    const [from, to] = side === "start" ? [t, b.start] : [b.end, t];
+    return (side === "start" ? t <= b.end - 0.5 : t >= b.start + 0.5) && !this.breaks.some((x) => x !== b && x.on && x.start < to - 0.01 && x.end > from + 0.01);
+  }
+
+  /** The break whose start or end can be set here: the one at this moment, the selected one, or the nearest. */
+  target(side, t) {
+    const near = this.breaks.filter((b) => b.on).sort((a, b) => Math.abs(a[side] - t) - Math.abs(b[side] - t));
+    return [this.under(t), this.choice, ...near].find((b) => b && this.reaches(b, side, t));
+  }
+
+  setEdge(side, b = this.target(side, this.position)) {
+    if (!b) return toast(side === "start" ? "No break ends after the playhead." : "No break starts before the playhead.", true);
+    this.select(b.uid);
+    this.change(() => this.place(b, side, this.position));
   }
 
   cut(b, side, way) {
@@ -401,13 +439,88 @@ export class Editor {
     this.go(b[side]);
   }
 
+  /** The free space around a moment, or nothing if a break is there. */
+  space(t) {
+    const on = this.breaks.filter((b) => b.on);
+    if (on.some((b) => t >= b.start && t < b.end)) return null;
+    return [Math.max(0, ...on.filter((b) => b.end <= t).map((b) => b.end)), Math.min(this.record.duration, ...on.filter((b) => b.start > t).map((b) => b.start))];
+  }
+
+  make(start, end) { return { uid: ++uid, start: round(start), end: round(end), kind: "commercial", confidence: null, reasons: [MANUAL], on: true }; }
+
+  /** Put a new break among the others, in place of what was detected there but is not skipped. */
+  insert(b) {
+    this.breaks = [...this.breaks.filter((x) => x.on || x.end <= b.start || x.start >= b.end), b];
+    this.selected = b.uid;
+  }
+
+  /** A new break starts at the playhead. Its end is a guess until it is set. */
   add() {
-    const t = round(this.position), hit = this.breaks.find((b) => b.on && t >= b.start - 0.5 && t < b.end);
-    if (hit) return toast("The playhead is inside a break.", true);
-    const room = Math.min(this.record.duration, ...this.breaks.filter((b) => b.start > t).map((b) => b.start));
-    const b = { uid: ++uid, start: t, end: round(Math.min(t + 60, room)), kind: "commercial", confidence: null, reasons: [MANUAL], on: true };
-    this.change(() => { this.breaks = this.breaks.filter((x) => x.on || x.end <= b.start || x.start >= b.end); this.breaks.push(b); this.selected = b.uid; });
-    this.line.reveal(b.start, b.end);
+    const t = this.position, space = this.space(t);
+    if (!space) return toast(`The playhead is inside ${this.under(t).label}.`, true);
+    if (space[1] - t < 1) return toast("Not enough space for a break here.", true);
+    const [from, to] = this.line.view, b = { ...this.make(t, Math.min(t + Math.max(5, Math.min(60, (to - from) * 0.3)), space[1])), open: true };
+    this.change(() => { for (const x of this.breaks) x.open = false; this.insert(b); });
+    this.line.setTime(t, true);
+  }
+
+  /** A new break while it is being drawn. */
+  sketch({ from, to, first }) {
+    if (first) {
+      this.before = JSON.stringify(this.breaks);
+      this.chosen = this.selected;
+      this.free = this.space(from) ?? this.space(from - 0.01);
+      this.others = this.breaks;
+      this.drawn = this.make(from, from);
+    }
+    if (!this.free) return;
+    const [low, high] = this.free, b = this.drawn, at = Math.max(low, Math.min(high, to));
+    [b.start, b.end] = [round(Math.min(from, at)), round(Math.max(from, at))];
+    this.breaks = this.others;
+    this.insert(b);
+    this.breaks.sort((x, y) => x.start - y.start);
+    this.line.set(this.named(), b.uid);
+    this.seek(at, false);
+  }
+
+  sketched() {
+    const b = this.drawn;
+    if (b.end - b.start >= 0.5) {
+      this.past.push(this.before);
+      this.future = [];
+    } else {
+      this.breaks = this.others;
+      this.selected = this.chosen;
+    }
+    this.draw();
+    this.go(this.position);
+  }
+
+  /** What can be done with a break, and at the playhead. */
+  menu(x, y, b, here = true) {
+    if (b) this.select(b.uid);
+    const t = this.position, free = !this.locked, space = this.space(t), near = (side) => this.breaks.filter((o) => o.on && o !== b && this.reaches(o, side, t))[0];
+    const before = near("end"), after = near("start");
+    menu(x, y, b ? [
+      here && free && { text: "Set start here", key: "I", disabled: !this.reaches(b, "start", t), work: () => this.setEdge("start", b) },
+      here && free && { text: "Set end here", key: "O", disabled: !this.reaches(b, "end", t), work: () => this.setEdge("end", b) },
+      here && free && { text: "Split here", key: "B", disabled: t < b.start + 0.5 || t > b.end - 0.5, work: () => this.split() },
+      !here && { text: "Go to start", work: () => this.go(b.start) },
+      !here && { text: "Go to end", work: () => this.go(b.end) },
+      { text: "Preview cut", key: "P", work: () => this.preview(b) },
+      null,
+      free && { text: "Skip in Jellyfin", checked: b.on, work: () => this.skip(b, !b.on) },
+      null,
+      ...(free ? Object.entries(KIND).map(([kind, text]) => ({ text, checked: b.kind === kind, work: () => this.change(() => { b.kind = kind; }) })) : []),
+      null,
+      free && { text: "Remove", key: "Delete", disabled: !b.on && !b.reasons.includes(MANUAL), work: () => this.remove() },
+    ] : [
+      free && { text: "Add break here", key: "N", disabled: !space || space[1] - t < 1, work: () => this.add() },
+      free && before && { text: `Set end of ${before.label} here`, work: () => this.setEdge("end", before) },
+      free && after && { text: `Set start of ${after.label} here`, work: () => this.setEdge("start", after) },
+      null,
+      { text: "Play from here", key: "Space", work: () => this.player.play() },
+    ]);
   }
 
   split() {
@@ -437,11 +550,19 @@ export class Editor {
   }
 
   async save() {
-    const changed = this.dirty;
+    if (this.saving) return;
+    const changed = this.dirty, content = this.content();
+    for (const b of this.breaks) b.open = false;
+    this.saving = true;
+    this.draw();
     const done = await this.act(async () => {
       await call(`recordings/${this.id}/breaks`, "PUT", this.breaks.filter((b) => b.on).map(({ start, end, kind }) => ({ start, end, kind })));
-      this.saved = this.content();
+      this.saved = content;
+      this.state = null; // what the scanner has now is to be read again, even if it was reviewed before
     });
+    this.saving = false;
+    if (this.closed) return;
+    this.drawActions();
     if (done) toast(changed ? "Changes saved." : "Marked as reviewed.");
   }
 
@@ -452,8 +573,11 @@ export class Editor {
 
   async reset() {
     if (!await ask({ title: "Reset to detected breaks?", body: "Your changes to this recording will be removed.", action: "Reset" })) return;
-    this.saved = this.content();
-    await this.act(() => call(`recordings/${this.id}/breaks`, "DELETE"));
+    await this.act(async () => {
+      await call(`recordings/${this.id}/breaks`, "DELETE");
+      this.saved = this.content();
+      this.state = null;
+    });
   }
 
   async reanalyze() {
@@ -504,4 +628,4 @@ export class Editor {
 }
 
 export const SHORTCUTS = [["Space", "Play or pause"], ["← →", "Previous or next frame"], ["Shift ← →", "Back or forward 1 second"], ["↑ ↓", "Previous or next edit point"], ["I O", "Set start or end"],
-  ["N", "Add break"], ["B", "Split"], ["Delete", "Remove"], ["P", "Preview cut"], ["S", "Snap"], ["+ −", "Zoom"], ["F", "Fit timeline"], ["Ctrl Z", "Undo"], ["Ctrl Shift Z", "Redo"], ["Ctrl S", "Save"]];
+  ["N", "Add break"], ["B", "Split"], ["Delete", "Remove"], ["P", "Preview cut"], ["S", "Snap"], ["Alt", "Drag without snapping"], ["+ −", "Zoom"], ["F", "Fit timeline"], ["Ctrl Z", "Undo"], ["Ctrl Shift Z", "Redo"], ["Ctrl S", "Save"]];

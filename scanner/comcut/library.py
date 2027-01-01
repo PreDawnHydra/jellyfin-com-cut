@@ -118,6 +118,7 @@ class Library:
         self.db = sqlite3.connect(data / "comcut.db", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")  # waiting for the disk takes seconds on a busy NAS
         self.db.executescript(_SCHEMA)
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(recordings)")}
         for name, kind in _ADDED.items():

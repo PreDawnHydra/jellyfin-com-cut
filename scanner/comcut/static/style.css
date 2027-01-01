@@ -247,6 +247,9 @@ a.row:focus-visible { outline-offset: -2px; }
 .block.other { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--soft) 65%, transparent) 0 2px, transparent 2px 6px); color: var(--ink); }
 .block.other span { padding: 0 5px; border-radius: 3px; background: var(--solid); }
 .block.off { background: none; border: 1px dashed var(--soft); color: var(--soft); }
+.blocks.free { cursor: crosshair; }
+.blocks.free .block { cursor: default; }
+.block.open { -webkit-mask: linear-gradient(90deg, #000 40%, rgb(0 0 0 / .45)); mask: linear-gradient(90deg, #000 40%, rgb(0 0 0 / .45)); }
 .block.on { background-color: var(--ad); box-shadow: inset 0 0 0 2px var(--ink); }
 .block.other.on { background-color: transparent; }
 .block.off.on { background: none; }
@@ -266,6 +269,8 @@ a.row:focus-visible { outline-offset: -2px; }
 .gap { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--bad) 55%, transparent) 0 2px, transparent 2px 7px); }
 .cursor { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--ink); pointer-events: none; }
 .cursor::before { content: ""; position: absolute; top: 3px; left: -5px; width: 12px; height: 12px; border-radius: 2px 2px 6px 6px; background: var(--ink); }
+.cursor.caught { width: 3px; }
+.cursor.caught::before { transform: scale(1.25); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 30%, transparent); }
 .cursor:focus-visible { outline: none; }
 .cursor:focus-visible::before { outline: 2px solid var(--ink); outline-offset: 2px; }
 .hover { position: absolute; z-index: 4; display: grid; justify-items: center; gap: 3px; padding: 4px; border-radius: 7px; background: var(--solid); border: 1px solid var(--line); box-shadow: var(--shadow); transform: translate(-50%, -100%); pointer-events: none; }
@@ -284,6 +289,13 @@ a.row:focus-visible { outline-offset: -2px; }
 .popover dd { overflow-wrap: anywhere; }
 .popover .item { display: flex; width: calc(100% + 16px); margin: 0 -8px; padding: 4px 8px; justify-content: flex-start; background: none; border-color: transparent; }
 .popover .item:hover { background: var(--hover); }
+.context { width: max-content; min-width: 210px; padding: 6px; outline: none; }
+.context .item { width: 100%; margin: 0; padding: 4px 10px 4px 6px; gap: 6px; border-radius: 6px; font-weight: 400; }
+.context .item:focus-visible { outline: none; background: var(--hover); }
+.context .item i { width: 16px; display: inline-flex; }
+.context .item span { flex: 1; text-align: left; }
+.context .item small { margin-left: 20px; color: var(--soft); font-size: 12px; }
+.context hr { margin: 5px 8px; border: 0; border-top: 1px solid var(--line); }
 .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .themes button { flex-direction: column; gap: 5px; padding: 6px 6px 5px; background: none; }
 .themes button[aria-checked="true"] { border-color: var(--ink); }

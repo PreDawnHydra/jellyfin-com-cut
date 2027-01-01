@@ -1,5 +1,18 @@
 # Changes
 
+## 0.6.0
+
+- The playhead snaps to breaks and, zoomed in, to detected cuts. Hold Alt to move it freely.
+- Break edges follow the pointer. With Snap on, they used to stick to where they had just been.
+- Dragging over an empty part of the Breaks row draws a new break.
+- Right-click on the timeline, the video or the list of breaks for the actions that apply there.
+- Set start and Set end change the break at the playhead, or the nearest one.
+- A new break is played, not skipped, until its end is set.
+- Save shows its result right away. On a recording that was reviewed before, it seemed to do nothing.
+- Signing in and saving no longer wait for a slow disk.
+
+Only the scanner changed. The plugin is the same as in 0.5.1.
+
 ## 0.5.1
 
 - With Skip breaks on, the editor no longer plays a break when playback starts inside it. This affected every
