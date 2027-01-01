@@ -2,6 +2,7 @@
 
 import io
 import json
+import socket
 import stat
 import sys
 import threading
@@ -57,6 +58,7 @@ def site(tmp_path):
             data = reply.read()
             return reply.status, json.loads(data) if "json" in reply.headers["Content-Type"] else data, reply.headers["Set-Cookie"]
 
+    call.place = server.server_address
     yield book, call
     server.shutdown()
     server.server_close()
@@ -190,6 +192,44 @@ def test_guessing_is_slowed_down(site, monkeypatch):
     monkeypatch.setattr(module.time, "monotonic", lambda: later)
     enter(call, "Ann")
     assert not book.failures
+
+
+def test_guessing_all_at_once_does_not_help(book, monkeypatch):
+    book.first("Ann", WORD)
+    tried = []
+    monkeypatch.setattr(module, "fits", lambda *_: (tried.append(1), time.sleep(0.02))[0])  # never fits
+
+    def guess():
+        with pytest.raises(Refused):
+            book.check("Ann", "guess", "here")
+
+    crowd = [threading.Thread(target=guess) for _ in range(40)]
+    for one in crowd:
+        one.start()
+    for one in crowd:
+        one.join()
+    assert 5 <= len(tried) <= 6
+
+
+def test_guessing_for_weeks_does_not_help(book):
+    book.first("Ann", WORD)
+    book.failures["here", "ann"] = (5000, 0.0)
+    with pytest.raises(Refused):
+        book.check("Ann", "guess", "here")
+    with pytest.raises(Refused, match="300 seconds"):
+        book.check("Ann", WORD, "here")
+    assert book.check("Ann", WORD, "elsewhere")["name"] == "Ann"  # the owner is not locked out
+
+
+def test_sent_data_is_no_request(site):
+    """What a request carries must not be taken for the next one, even if nobody reads it."""
+    book, call = site
+    hidden = b"GET /api/session HTTP/1.1\r\nHost: x\r\n\r\n"
+    for first in (b"GET /api/status", b"GET /api/recordings", b"DELETE /api/session", b"POST /api/recordings/1/rescan"):
+        with socket.create_connection(call.place, timeout=10) as line:
+            line.sendall(first + b" HTTP/1.1\r\nHost: x\r\nX-ComCut: 1\r\nContent-Length: %d\r\n\r\n" % len(hidden) + hidden)
+            answer = b"".join(iter(lambda: line.recv(65536), b""))
+        assert answer.count(b"HTTP/1.1 ") == 1 and b"Connection: close" in answer
 
 
 def test_sessions_end(book, monkeypatch):

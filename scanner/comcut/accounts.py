@@ -202,27 +202,33 @@ class Accounts:
         """The account with this name and password. Too many wrong ones have to wait."""
         name = name.strip() if isinstance(name, str) else ""
         password = password if isinstance(password, str) else ""
-        key, now = (address, name.lower()[:40]), time.monotonic()
-        with self.lock:
-            count, until = self.failures.get(key, (0, 0.0))
-            if now < until:
-                raise Refused(f"Too many attempts. Try again in {int(until - now) + 1} seconds.", until - now)
-            row = self.db.execute("SELECT id, password FROM users WHERE name = ?", (name,)).fetchone()
-        with self.hashing:  # takes as long for a name that does not exist
+        key = (address, name.lower()[:40])
+        self._pause(key)
+        with self.hashing:
+            self._pause(key)  # once more: others may have failed while this one was in line
+            with self.lock:
+                row = self.db.execute("SELECT id, password FROM users WHERE name = ?", (name,)).fetchone()
+            # Takes as long for a name that does not exist.
             good = fits(password[:256], row["password"] if row else self.nobody) and row is not None
-        with self.lock:
-            if good:
-                self.failures.pop(key, None)
-                user = self.get(row["id"])
-                if user is not None:
-                    return user
-            count = self.failures.get(key, (0, 0.0))[0] + 1
-            wait = min(30.0 * 2 ** (count - _TRIES), _LONGEST_WAIT) if count >= _TRIES else 0.0
-            if len(self.failures) > 1000:
-                self.failures = {k: v for k, v in self.failures.items() if v[1] > now}
-            self.failures[key] = (count, time.monotonic() + wait)
+            with self.lock:
+                if good:
+                    self.failures.pop(key, None)
+                    user = self.get(row["id"])
+                    if user is not None:
+                        return user
+                now, count = time.monotonic(), self.failures.get(key, (0, 0.0))[0] + 1
+                wait = min(30.0 * 2 ** min(count - _TRIES, 10), _LONGEST_WAIT) if count >= _TRIES else 0.0
+                if len(self.failures) > 1000:
+                    self.failures = {k: v for k, v in self.failures.items() if v[1] > now}
+                self.failures[key] = (count, now + wait)
         log.warning("Failed sign-in as %r from %s", name[:40], address or "unknown")
         raise Refused("Incorrect name or password.")
+
+    def _pause(self, key: tuple[str, str]) -> None:
+        with self.lock:
+            left = self.failures.get(key, (0, 0.0))[1] - time.monotonic()
+        if left > 0:
+            raise Refused(f"Too many attempts. Try again in {int(left) + 1} seconds.", left)
 
     def begin(self, uid: int) -> str:
         token, now = secrets.token_urlsafe(32), time.time()

@@ -120,7 +120,8 @@ it again).
 
 Accounts are kept in a database of their own, `/data/accounts.db`. Passwords are stored as scrypt hashes and
 sessions as hashes of their tokens, so neither can be read from the file. After five wrong passwords for a
-name, sign-in for that name pauses for 30 seconds, and longer with every further one, up to five minutes.
+name from one address, sign-in for that name pauses there for 30 seconds, and longer with every further one, up
+to five minutes.
 
 These addresses answer without signing in, because the plugin and Docker's health check use them:
 

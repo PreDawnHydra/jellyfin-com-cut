@@ -106,8 +106,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service, ac
                              "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:")
             if self.cookie is not None:
                 self.send_header("Set-Cookie", self.cookie)
-            if status >= 400 and self.command not in ("GET", "HEAD"):
-                self.send_header("Connection", "close")  # what was sent along may still be unread
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -128,6 +128,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service, ac
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             self.user = self.cookie = None  # one connection can carry many requests
+            if self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers:
+                self.close_connection = True  # if not all of it is read, the rest must not pass for the next request
             for verb, pattern, action, level in ROUTES:
                 if verb == method and (m := pattern.fullmatch(url.path)):
                     try:
