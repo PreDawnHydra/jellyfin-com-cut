@@ -88,6 +88,7 @@ export async function call(path, method = "GET", body) {
   }
   const reply = await fetch(`api/${path}`, options);
   const data = await reply.json();
+  if (reply.status === 401 && path !== "session") dispatchEvent(new Event("signedout"));
   if (!reply.ok) throw new Error(data.error || `Error ${reply.status}`);
   return data;
 }
@@ -122,6 +123,35 @@ export function ask({ title, body, action, cancel = "Cancel", danger = false }) 
     box.addEventListener("click", (e) => { if (e.target === box) box.close(""); });
     document.body.append(box);
     box.showModal();
+  });
+}
+
+/** Labeled fields: { name, label, type, value, autocomplete } or, to choose from, { name, label, value, options }. */
+export function inputs(list) {
+  const made = list.map(({ name, label, options, value = "", ...props }) => {
+    const field = options ? el("select", { name }, Object.entries(options).map(([v, text]) => el("option", { value: v }, text))) : el("input", { type: "text", name, required: true, ...props });
+    field.value = value;
+    return { name, field, node: el("label", { class: "field" }, el("span", {}, label), field) };
+  });
+  return { nodes: made.map((m) => m.node), values: () => Object.fromEntries(made.map((m) => [m.name, m.field.value])), first: () => made[0].field, last: () => made.at(-1).field };
+}
+
+/** A form in front of everything else. It stays until it was accepted or canceled. Resolves to whether it was accepted. */
+export function form({ title, text, fields, action, send }) {
+  return new Promise((resolve) => {
+    const made = inputs(fields), problem = el("p", { class: "error", role: "alert" }), go = el("button", { class: "main" }, action);
+    let accepted = false;
+    const box = el("dialog", { class: "glass", "aria-labelledby": "form" }, el("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      go.disabled = true;
+      problem.textContent = "";
+      try { await send(made.values()); accepted = true; box.close(); } catch (x) { problem.textContent = x.message; go.disabled = false; }
+    } }, el("h2", { id: "form" }, title), el("div", { class: "body" }, text && el("p", {}, text), made.nodes, problem),
+    el("div", { class: "buttons" }, button("Cancel", () => box.close()), go)));
+    box.addEventListener("close", () => { box.remove(); resolve(accepted); });
+    document.body.append(box);
+    box.showModal();
+    made.first().focus();
   });
 }
 

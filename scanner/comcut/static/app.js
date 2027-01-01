@@ -1,5 +1,6 @@
 // Starts everything: the address, the header, and what the scanner reports.
 
+import { changePassword, gate, may, ROLES, Users } from "./account.js";
 import { Editor, SHORTCUTS } from "./editor.js";
 import { $, button, call, el, icon, length, popover, store, toast, ask } from "./kit.js";
 import { Library } from "./library.js";
@@ -8,7 +9,41 @@ const THEMES = [["clear", "Clear"], ["graphite", "Graphite"], ["silver", "Silver
 const MONTH = 30 * 86400e3;
 
 const app = {
-  recordings: [], status: null, view: null,
+  recordings: [], status: null, view: null, user: null,
+
+  /** Whether the account allows what this role may do. The scanner checks it as well. */
+  may(role) { return may(this.user, role); },
+
+  async enter() {
+    for (;;) {
+      try {
+        const { setup, user } = await call("session");
+        return user ?? await gate(setup);
+      } catch {
+        $("banner").hidden = false;
+        $("banner").textContent = "Scanner not responding. Reconnecting.";
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  },
+
+  /** The session ended. What is on the screen stays, unless somebody else signs in. */
+  async reenter() {
+    if (!this.user) return;
+    const was = this.user;
+    this.user = null;
+    clearTimeout(this.timer);
+    const now = await this.enter();
+    if (now.id !== was.id || now.role !== was.role) return this.leave();
+    this.user = now;
+    this.refresh();
+  },
+
+  leave() {
+    if (this.view instanceof Editor && this.view.dirty) this.view.discard();
+    location.hash = "#/library";
+    location.reload();
+  },
 
   crumbs(list) {
     document.body.classList.toggle("inside", list.length > 1);
@@ -34,6 +69,7 @@ const app = {
 
   async refresh() {
     clearTimeout(this.timer);
+    if (!this.user) return;
     try {
       const [status, recordings] = await Promise.all([call("status"), call("recordings")]);
       this.status = status;
@@ -44,6 +80,7 @@ const app = {
       if (!(e instanceof TypeError) && !(e instanceof SyntaxError)) console.error(e);
       this.offline = true;
     }
+    if (!this.user) return;
     this.header();
     const active = this.status?.current?.task === "edit" || this.recordings.some((r) => r.edit?.state === "queued");
     this.timer = setTimeout(() => this.refresh(), active ? 1500 : 5000);
@@ -95,7 +132,7 @@ const app = {
       }) : [el("p", { class: "soft" }, "No alerts")])];
     }, "Alerts");
     popover(this.menuButton, (close) => {
-      const editor = this.view instanceof Editor && this.view.record ? this.view : null, r = editor?.record, free = r && !editor.busy;
+      const editor = this.view instanceof Editor && this.view.record ? this.view : null, r = editor?.record, free = r && !editor.locked;
       return [el("h2", {}, "Theme"), el("div", { class: "themes", role: "radiogroup", "aria-label": "Theme" }, THEMES.map(([id, name]) => el("button", { type: "button", role: "radio",
         "aria-checked": String(document.documentElement.dataset.theme === id), class: id, onclick: (e) => {
           this.theme(id);
@@ -104,6 +141,10 @@ const app = {
       free && el("h2", {}, "Recording"),
       free && r.corrected && !r.edited && button("Reset to detected breaks", () => { close(); editor.reset(); }, { kind: "item" }),
       free && button("Analyze again", () => { close(); editor.reanalyze(); }, { kind: "item" }),
+      el("h2", {}, "Account"), el("p", { class: "soft" }, `${this.user.name}, ${ROLES[this.user.role]}`),
+      this.may("admin") && el("a", { class: "button item", href: "#/users", onclick: close }, "Users"),
+      button("Change password", () => { close(); changePassword(); }, { kind: "item" }),
+      button("Sign out", async () => { close(); await call("session", "DELETE"); this.leave(); }, { kind: "item" }),
       el("h2", { class: "desktop" }, "Help"),
       button("Keyboard shortcuts", () => { close(); ask({ title: "Keyboard shortcuts", cancel: "Close", body: el("dl", { class: "facts keys" }, SHORTCUTS.map(([k, v]) => [el("dt", {}, v), el("dd", {}, k.split(" ").map((x) => el("kbd", {}, x)))])) }); }, { kind: "item desktop" })];
     }, "Menu");
@@ -132,6 +173,11 @@ const app = {
       return;
     }
     if (id && this.view instanceof Editor && this.view.id === id) return;
+    if (location.hash === "#/users" && this.may("admin")) {
+      this.view?.close();
+      this.view = new Users(this, $("view"));
+      return;
+    }
     if (!id && this.view instanceof Library) return this.view.draw();
     this.view?.close();
     this.actions([]);
@@ -153,5 +199,7 @@ addEventListener("beforeunload", (e) => { if (app.view instanceof Editor && app.
 matchMedia("(max-width: 860px)").addEventListener("change", () => { // the editor is built for one or the other
   if (app.view instanceof Editor && app.view.record && !app.view.dirty) { const id = app.view.id; app.view.close(); app.view = null; location.hash = `#/recording/${id}`; app.route(); }
 });
+addEventListener("signedout", () => app.reenter());
+app.user = await app.enter();
 await app.refresh();
 app.route();

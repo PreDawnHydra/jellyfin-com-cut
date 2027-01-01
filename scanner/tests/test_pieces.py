@@ -12,6 +12,7 @@ from helpers import Tape
 
 from comcut import fingerprint, media
 from comcut.__main__ import main
+from comcut.accounts import Accounts
 from comcut.detect import Settings
 from comcut.export import keep
 from comcut.library import MANUAL, Library, clean_breaks, describe, series_of
@@ -277,12 +278,14 @@ def test_path_matching(setup):
 @pytest.fixture
 def web(setup):
     library, service, folder = setup
-    server = make_server(("127.0.0.1", 0), library, service)
+    accounts = Accounts(library.data)
+    server = make_server(("127.0.0.1", 0), library, service, accounts)
+    cookie = f"comcut_session={accounts.begin(accounts.first('boss', 'long enough')['id'])}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(path, method="GET", body=None, headers=None, raw=False):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}{path}", method=method,
-                                         data=None if body is None else json.dumps(body).encode(), headers=headers or {})
+                                         data=None if body is None else json.dumps(body).encode(), headers={"Cookie": cookie, **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=10) as reply:
                 data = reply.read()
@@ -293,6 +296,7 @@ def web(setup):
     yield library, call
     server.shutdown()
     server.server_close()
+    accounts.close()
 
 
 def test_api(web):

@@ -10,8 +10,9 @@ Detects commercials in TV recordings and lets [Jellyfin](https://jellyfin.org) s
   listed but not skipped.
 - **Editor.** Play a recording with its breaks skipped, scrub the timeline, trim, split, add or remove
   breaks, undo and redo. Manual changes are never overwritten.
-- **Delete breaks.** Optionally removes reviewed breaks from the recording file itself. Off by default: the
-  recordings folder is mounted read-only. See [Delete breaks](#delete-breaks-from-recordings).
+- **Delete breaks.** Removes reviewed breaks from the recording file itself, after a confirmation. See
+  [Delete breaks](#delete-breaks-from-recordings).
+- **Users.** Sign-in with three roles: administrator, editor and viewer.
 - **Alerts.** Reports channels whose results change, such as a logo that is no longer detected.
 - **Low priority.** Runs in its own container, one recording at a time. If it stops, Jellyfin keeps the
   markers it has.
@@ -36,11 +37,13 @@ services:
     ports:
       - "8099:8099"
     volumes:
-      - /path/to/recordings:/recordings:ro   # CHANGE the part before :/recordings:ro
+      - /path/to/recordings:/recordings   # CHANGE the part before :/recordings
       - comcut-data:/data
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     cpus: 2
     mem_limit: 1g
-    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
 volumes:
@@ -50,10 +53,8 @@ volumes:
 The same file [with more comments](docker-compose.yml) is in this repository. If you do not have Jellyfin
 yet, [this one](examples/jellyfin-and-com-cut.yml) starts both.
 
-The web interface is at `http://<your server>:8099`.
-
-> The web interface has no login. Anyone on your network can open it, play your recordings and change
-> breaks, and delete breaks if you allow that. Do not expose it to the internet.
+Open `http://<your server>:8099` and create the administrator account. Do this right away: until then,
+anyone on your network can.
 
 ### 2. Add the plugin to Jellyfin
 
@@ -83,7 +84,9 @@ Jellyfin within a minute of that, once the recording is in a library.
 |---|---|
 | "Scanner not found" or "Not connected" | Check that the container runs (`docker ps`) and that its port is 8099. If the scanner is on another computer, or a firewall is in between, enter `http://<its address>:8099`. |
 | "No recordings found" | The path in the compose file is not the folder Jellyfin records to. Look it up in Jellyfin under Dashboard, Live TV, DVR. If Jellyfin runs in Docker, that is the path inside its container; the compose file needs the one on the server. |
-| "No read permission…" | Set `user:` in the compose file to the owner of the recordings (`ls -n` shows the numbers), or to `"0:0"` if that is root. |
+| "No read permission…" | Use the `user:` and `cap_add:` lines of the compose file above. On network storage that maps root to another user, set `user:` to the owner of the recordings (`ls -n` shows the numbers). |
+| "The scanner has no write permission…" | The same. |
+| Password forgotten | See [Users](#users). |
 | "No analyzed recordings are in a Jellyfin library" | Add the recordings folder to a library in Jellyfin. |
 | No Skip button | See step 3, and try the browser: not every app has it. |
 
@@ -105,13 +108,38 @@ Graphite and Silver. Menu, Keyboard shortcuts lists all keys.
 
 On a phone the interface is reduced to the library, playback and switching breaks on and off.
 
+### Users
+
+| Role | Can |
+|---|---|
+| Viewer | Browse and play recordings |
+| Editor | Also change breaks, mark recordings as reviewed and analyze them again |
+| Administrator | Also delete breaks from files and manage users |
+
+Administrators add users, change roles and set passwords under Menu, Users. A session ends 30 days after its
+last use.
+
+To set a password without signing in, run this on the server. A name that does not exist becomes a new
+administrator:
+
+```bash
+docker exec -it comcut comcut password NAME
+```
+
+Passwords are sent unencrypted over plain HTTP. To use Com-Cut from outside your home network, put it
+behind a VPN or a reverse proxy with HTTPS.
+
+The Jellyfin plugin does not sign in. The addresses it uses stay open on your network: they give out the
+file names of the recordings and the times of the breaks, and accept the padding set in Jellyfin. See
+[How it works](docs/how-it-works.md#accounts).
+
 ### Delete breaks from recordings
 
 Once a recording is reviewed, **Delete breaks** removes everything marked as a break from the recording file:
 commercials, breaks you added, and the parts of the previous and next program. **This cannot be undone.**
 
-It is not available until you allow it. Remove `:ro` from the recordings volume in the compose file, then run
-`docker compose up -d`. The account the scanner runs as needs write permission (`user:` in the compose file).
+Only administrators can do this, and not on a phone. To rule it out altogether, mount the recordings read-only:
+write `:/recordings:ro` in the compose file and remove the lines `user` and `cap_add`.
 
 - Only MPEG transport streams (`.ts`, `.m2ts`, `.mts`) are supported.
 - Nothing is re-encoded. Cuts are made at keyframes, and up to about half a second of a break can remain at
@@ -156,6 +184,10 @@ Jellyfin updates the plugin from its catalog. For the scanner:
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+Coming from 0.3.0 or older, also take over the `volumes`, `user` and `cap_add` lines of the
+[compose file](docker-compose.yml) if you want to delete breaks, and create the administrator account right after
+the update.
 
 Update the scanner and the plugin together. Recordings are evaluated again from their stored measurements, or
 decoded again if the new version measures something new. Reviewed recordings stay as they are.

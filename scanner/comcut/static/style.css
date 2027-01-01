@@ -70,7 +70,7 @@ button.small { min-height: 24px; width: 27px; border-radius: 5px; }
 button.small .icon { width: 12px; }
 .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .icon.solid { fill: currentColor; }
-input[type="text"], input[type="search"], select { min-height: 30px; padding: 4px 9px; background: var(--lane); border: 1px solid var(--line); border-radius: 7px; }
+input[type="text"], input[type="search"], input[type="password"], select { min-height: 30px; padding: 4px 9px; background: var(--lane); border: 1px solid var(--line); border-radius: 7px; }
 input::placeholder { color: var(--soft); opacity: 1; }
 select option { background: var(--solid); color: var(--ink); }
 input[type="range"] { -webkit-appearance: none; appearance: none; width: 120px; height: 20px; margin: 0; background: none; cursor: pointer; }
@@ -303,6 +303,29 @@ dialog.danger h2 .icon { color: var(--bad); width: 19px; height: 19px; }
 dialog .body { display: grid; gap: 12px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 kbd { display: inline-block; min-width: 22px; margin-left: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--lane); font: inherit; font-size: 12px; text-align: center; }
+.field { display: grid; gap: 4px; }
+.field > span { color: var(--soft); }
+.field input, .field select { width: 100%; min-height: 34px; }
+.error { color: var(--bad); }
+.error:empty { display: none; }
+.gate { width: min(340px, calc(100vw - 24px)); padding: 24px 26px 26px; }
+.gate::backdrop { background: radial-gradient(120% 90% at 30% -10%, #34393e 0, #212528 45%, #181b1d 100%); }
+[data-theme="silver"] .gate::backdrop { background: linear-gradient(165deg, #e3e7ea, #c3cad0 60%, #d3d8dc); }
+.gate form { display: grid; gap: 14px; }
+.gate h1 { margin-top: 8px; }
+.gate .brand span { display: inline !important; }
+.gate button { min-height: 36px; margin-top: 4px; }
+
+/* Users */
+.users { width: min(860px, 100%); max-height: 100%; margin: 0 auto; align-self: start; }
+.users .scroll { height: auto; min-height: 0; padding: 4px 18px 20px; }
+.users table { width: 100%; border-collapse: collapse; }
+.users th, .users td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+.users thead th { color: var(--soft); font-size: 12px; padding-bottom: 5px; }
+.users tbody th { font-weight: 500; overflow-wrap: anywhere; }
+.users .buttons { display: table-cell; padding-right: 0; text-align: right; white-space: nowrap; }
+.users .buttons button { margin-left: 6px; vertical-align: middle; }
+.users h2 { margin: 24px 0 6px; }
 #toast { position: fixed; z-index: 30; left: 50%; bottom: 24px; max-width: calc(100vw - 32px); padding: 9px 16px; border-radius: 8px; background: var(--main); color: var(--on-main); box-shadow: var(--shadow); font-weight: 500; opacity: 0; transform: translate(-50%, 8px); transition: opacity .15s, transform .15s; pointer-events: none; }
 #toast.on { opacity: 1; transform: translate(-50%, 0); }
 #toast.problem { background: var(--danger); color: #fff; }
@@ -350,6 +373,11 @@ kbd { display: inline-block; min-width: 22px; margin-left: 4px; padding: 0 6px; 
   .narrow { display: inline; }
   .name small { display: flex; gap: 8px; }
   .editor { display: flex; flex-direction: column; gap: 8px; }
+  .field input, .field select, dialog .buttons button { min-height: 42px; font-size: 16px; }
+  .users .scroll { padding: 0 14px 16px; }
+  .users thead { display: none; }
+  .users tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .users th, .users td { padding: 0; border: 0; }
   .viewer { padding: 7px; }
   .screen { flex: none; aspect-ratio: 16 / 9; }
   .transport { grid-template-columns: 1fr auto; padding: 8px 4px 2px; }

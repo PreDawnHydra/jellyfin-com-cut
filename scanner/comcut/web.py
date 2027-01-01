@@ -6,11 +6,13 @@ import json
 import logging
 import os
 import re
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, export
+from .accounts import ADMIN, EDITOR, OPEN, ROLES, SESSION, VIEWER, Accounts, Refused
 from .library import Library, describe, title_of
 from .media import MediaError
 from .player import Busy, film_info, sound_levels
@@ -19,6 +21,7 @@ from .service import Service
 log = logging.getLogger("comcut.web")
 _STATIC = Path(__file__).parent / "static"
 _MAX_BODY = 256 * 1024
+_COOKIE = "comcut_session"
 _KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 
 
@@ -58,7 +61,7 @@ def merged(breaks: list[dict]) -> list[dict]:
     return out
 
 
-def make_server(address: tuple[str, int], library: Library, service: Service) -> ThreadingHTTPServer:
+def make_server(address: tuple[str, int], library: Library, service: Service, accounts: Accounts) -> ThreadingHTTPServer:
     player = service.player
 
     def still(breaks: list[dict], duration: float | None) -> float | None:
@@ -86,6 +89,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         server_version = f"ComCut/{__version__}"
         protocol_version = "HTTP/1.1"
         timeout = 60
+        user: dict | None = None  # who is asking
+        cookie: str | None = None  # a cookie to set with the answer
 
         def log_message(self, fmt, *args):
             log.debug("%s %s", self.address_string(), fmt % args)
@@ -99,6 +104,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Content-Security-Policy",
                              "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:")
+            if self.cookie is not None:
+                self.send_header("Set-Cookie", self.cookie)
             if status >= 400 and self.command not in ("GET", "HEAD"):
                 self.send_header("Connection", "close")  # what was sent along may still be unread
             self.end_headers()
@@ -120,9 +127,15 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         def route(self, method: str) -> None:
             url = urlsplit(self.path)
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
-            for verb, pattern, action in ROUTES:
+            self.user = self.cookie = None  # one connection can carry many requests
+            for verb, pattern, action, level in ROUTES:
                 if verb == method and (m := pattern.fullmatch(url.path)):
                     try:
+                        self.user = accounts.who(self.token())
+                        if level > OPEN and self.user is None:
+                            return self.error(401, "Sign in required.")
+                        if level > self.level():
+                            return self.error(403, "Permission denied.")
                         if method != "GET" and self.headers.get("X-ComCut") != "1":
                             # Browsers do not let other sites send this header, so they cannot change anything here.
                             return self.error(403, "missing X-ComCut header")
@@ -131,6 +144,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
                         return None
                     except ValueError as exc:
                         return self.error(400, str(exc))
+                    except Refused as exc:
+                        return self.error(429 if exc.wait else 401, str(exc))
                     except Exception:
                         log.exception("%s %s failed", method, url.path)
                         return self.error(500, "Internal error")
@@ -163,6 +178,92 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         def do_DELETE(self):
             self.route("DELETE")
 
+        # --- accounts ---
+
+        def token(self) -> str | None:
+            try:
+                found = SimpleCookie(self.headers.get("Cookie", "")).get(_COOKIE)
+            except CookieError:
+                return None
+            return found.value if found else None
+
+        def level(self) -> int:
+            return ROLES[self.user["role"]] if self.user else OPEN
+
+        def remember(self, token: str) -> None:
+            """Browsers keep this from scripts, and from requests that other sites cause."""
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
+            self.cookie = f"{_COOKIE}={token}; Path=/; Max-Age={int(SESSION) if token else 0}; HttpOnly; SameSite=Strict{secure}"
+
+        def told(self, *names: str) -> dict:
+            body = self.body()
+            if not isinstance(body, dict):
+                raise ValueError("Invalid request")
+            return {name: body.get(name) for name in names}
+
+        def session(self, *, query):
+            if self.user:
+                self.remember(self.token())  # counts from the last visit
+            self.json({"setup": accounts.empty(), "user": self.user})
+
+        def set_up(self, *, query):
+            told = self.told("name", "password")
+            try:
+                self.user = accounts.first(told["name"], told["password"])
+            except PermissionError as exc:
+                return self.error(409, str(exc))
+            self.welcome()
+
+        def sign_in(self, *, query):
+            told = self.told("name", "password")
+            self.user = accounts.check(told["name"], told["password"], self.client_address[0])
+            accounts.end(self.token())
+            self.welcome()
+
+        def welcome(self) -> None:
+            self.remember(accounts.begin(self.user["id"]))
+            self.json({"setup": False, "user": {k: self.user[k] for k in ("id", "name", "role")}})
+
+        def sign_out(self, *, query):
+            accounts.end(self.token())
+            self.remember("")
+            self.json({"ok": True})
+
+        def own_password(self, *, query):
+            told = self.told("current", "password")
+            try:
+                accounts.check(self.user["name"], told["current"], self.client_address[0])
+            except Refused as exc:
+                return self.error(429 if exc.wait else 400, str(exc) if exc.wait else "The current password is incorrect.")
+            accounts.change(self.user["id"], password=told["password"], keep=self.token())
+            self.json({"ok": True})
+
+        def users(self, *, query):
+            self.json(accounts.all())
+
+        def add_user(self, *, query):
+            told = self.told("name", "password", "role")
+            self.json(accounts.add(told["name"], told["password"], told["role"]), 201)
+
+        def change_user(self, uid, *, query):
+            told = self.told("name", "password", "role")
+            own = int(uid) == self.user["id"]
+            if own and told["password"] is not None:
+                return self.error(400, "Use your own account's settings to change your password.")
+            try:
+                self.json(accounts.change(int(uid), **told))
+            except KeyError:
+                self.error(404, "Account not found")
+
+        def remove_user(self, uid, *, query):
+            if int(uid) == self.user["id"]:
+                return self.error(400, "You cannot delete your own account.")
+            try:
+                accounts.remove(int(uid))
+            except KeyError:
+                return self.error(404, "Account not found")
+            self.json({"ok": True})
+
         # --- pages ---
 
         def page(self, name: str = "index.html", *, query):
@@ -174,13 +275,14 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         def status(self, *, query):
             rows = library.all()
             now = service.current
-            self.json({
+            more = {} if not self.user else {
+                "current": now, "min_confidence": library.settings.min_confidence, "notices": library.notices(),
+                "folder": str(service.folder), "editable": os.access(service.folder, os.W_OK)}
+            self.json({  # what the plugin needs, and for those who signed in the rest
                 "app": "com-cut", "version": __version__, "revision": library.revision(),
                 "folder_ok": service.folder_ok, "folder_problem": service.folder_problem, "padding": library.padding(),
                 "recordings": sum(r["status"] != "missing" for r in rows), "failed": sum(r["status"] == "failed" for r in rows),
-                "waiting": sum(r["status"] == "waiting" for r in rows), "current": now,
-                "min_confidence": library.settings.min_confidence, "notices": library.notices(),
-                "folder": str(service.folder), "editable": os.access(service.folder, os.W_OK),
+                "waiting": sum(r["status"] == "waiting" for r in rows), **more,
             })
 
         def listing(self, *, query):
@@ -238,6 +340,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
                 return self.error(409, "The breaks have changed. Reload the page.")
             if reason := export.obstacle(service.folder, row["path"]):
                 return self.error(409, reason)
+            log.info("%s confirmed deleting %d breaks from %s", self.user["name"], len(breaks), row["path"])
             service.request_edit(row)
             self.json({"ok": True}, 202)
 
@@ -344,17 +447,24 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.json({"ok": True, "padding": library.padding()})
 
     H = Handler
-    ROUTES = [(verb, re.compile(pattern), action) for verb, pattern, action in (
-        ("GET", r"/", H.page), ("GET", r"/([a-z]+\.(?:js|css|svg))", H.page),
-        ("GET", r"/api/status", H.status), ("GET", r"/api/recordings", H.listing),
-        ("GET", r"/api/recordings/(\d{1,12})", H.detail), ("GET", r"/api/recordings/(\d{1,12})/frame", H.frame),
-        ("GET", r"/api/recordings/(\d{1,12})/film", H.film), ("GET", r"/api/recordings/(\d{1,12})/film\.jpg", H.film_picture),
-        ("GET", r"/api/recordings/(\d{1,12})/sound", H.sound), ("GET", r"/api/recordings/(\d{1,12})/video", H.video),
-        ("POST", r"/api/recordings/(\d{1,12})/delete-breaks", H.delete_breaks), ("DELETE", r"/api/recordings/(\d{1,12})/delete-breaks", H.dismiss_edit),
-        ("PUT", r"/api/recordings/(\d{1,12})/breaks", H.save), ("DELETE", r"/api/recordings/(\d{1,12})/breaks", H.undo),
-        ("POST", r"/api/recordings/(\d{1,12})/rescan", H.rescan),
-        ("GET", r"/api/segments", H.segments), ("GET", r"/api/changes", H.changes),
-        ("PUT", r"/api/padding", H.padding),
+    one = r"/api/recordings/(\d{1,12})"
+    ROUTES = [(verb, re.compile(pattern), action, level) for level, verb, pattern, action in (
+        # Open: the page itself, signing in, and what the plugin uses.
+        (OPEN, "GET", r"/", H.page), (OPEN, "GET", r"/([a-z]+\.(?:js|css|svg))", H.page),
+        (OPEN, "GET", r"/api/session", H.session), (OPEN, "POST", r"/api/session", H.sign_in), (OPEN, "DELETE", r"/api/session", H.sign_out),
+        (OPEN, "POST", r"/api/setup", H.set_up), (OPEN, "GET", r"/api/status", H.status),
+        (OPEN, "GET", r"/api/segments", H.segments), (OPEN, "GET", r"/api/changes", H.changes), (OPEN, "PUT", r"/api/padding", H.padding),
+
+        (VIEWER, "PUT", r"/api/session/password", H.own_password),
+        (VIEWER, "GET", r"/api/recordings", H.listing), (VIEWER, "GET", one, H.detail), (VIEWER, "GET", one + "/frame", H.frame),
+        (VIEWER, "GET", one + "/film", H.film), (VIEWER, "GET", one + r"/film\.jpg", H.film_picture),
+        (VIEWER, "GET", one + "/sound", H.sound), (VIEWER, "GET", one + "/video", H.video),
+
+        (EDITOR, "PUT", one + "/breaks", H.save), (EDITOR, "DELETE", one + "/breaks", H.undo), (EDITOR, "POST", one + "/rescan", H.rescan),
+
+        (ADMIN, "POST", one + "/delete-breaks", H.delete_breaks), (ADMIN, "DELETE", one + "/delete-breaks", H.dismiss_edit),
+        (ADMIN, "GET", r"/api/users", H.users), (ADMIN, "POST", r"/api/users", H.add_user),
+        (ADMIN, "PUT", r"/api/users/(\d{1,12})", H.change_user), (ADMIN, "DELETE", r"/api/users/(\d{1,12})", H.remove_user),
     )]
     server = ThreadingHTTPServer(address, Handler)
     server.daemon_threads = True

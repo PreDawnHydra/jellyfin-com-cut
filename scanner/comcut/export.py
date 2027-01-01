@@ -127,8 +127,11 @@ def cut(source: Path, target: Path, breaks: list[dict]) -> list[tuple[float, flo
 def obstacle(folder: Path, path: str) -> str | None:
     """Why breaks cannot be deleted from a recording, or None if they can."""
     file = folder / path
-    if not os.access(file.parent if file.parent.is_dir() else folder, os.W_OK) or not os.access(file, os.W_OK):
+    place = file.parent if file.parent.is_dir() else folder
+    if os.statvfs(place).f_flag & os.ST_RDONLY:
         return "The recordings folder is read-only."
+    if not os.access(place, os.W_OK) or (file.exists() and not os.access(file, os.W_OK)):
+        return "The scanner has no write permission for this recording."
     if file.suffix.lower() not in EDITABLE:
         return f"{file.suffix} files cannot be edited."
     if file.is_symlink():

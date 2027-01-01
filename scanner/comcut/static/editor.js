@@ -55,6 +55,7 @@ export class Editor {
   content() { return JSON.stringify(this.breaks.filter((b) => b.on).map((b) => [b.start, b.end, b.kind])); }
   get dirty() { return Boolean(this.breaks) && this.content() !== this.saved; }
   get busy() { return ["queued", "writing", "verifying"].includes(this.record?.edit?.state); }
+  get locked() { return this.busy || !this.app.may("editor"); }
   get choice() { return this.breaks.find((b) => b.uid === this.selected); }
 
   /** Called whenever the list of recordings was fetched again. */
@@ -112,7 +113,7 @@ export class Editor {
     this.line = new Timeline({ simple: this.simple });
     this.root.replaceChildren(el("div", { class: this.simple ? "editor simple" : "editor" },
       el("section", { class: "side glass panel", "aria-label": "Breaks" }, el("header", {}, el("h2", {}, "Breaks"), this.total), this.list,
-        !this.simple && button("Add break", () => this.add(), { icon: "plus" })),
+        !this.simple && button("Add break", () => this.add(), { icon: "plus", disabled: !this.app.may("editor") })),
       el("section", { class: "viewer glass panel", "aria-label": "Viewer" }, this.screen,
         el("div", { class: "transport" }, this.now, el("div", { class: "keys" },
           button("", () => this.jump(-1), { icon: "first", label: "Previous edit point", kind: "quiet" }), button("", () => this.step(-1), { icon: "back", label: "Previous frame", kind: "quiet frame" }), this.playButton,
@@ -148,13 +149,13 @@ export class Editor {
     const r = this.record, failed = r.status === "failed";
     this.app.actions([]);
     this.root.replaceChildren(el("div", { class: "notice glass panel" }, el("h1", {}, failed ? "Analysis failed" : r.analyzing ? "Analyzing" : "Queued for analysis"),
-      el("p", {}, failed ? r.error : "Breaks appear here when the analysis is complete."), failed && button("Analyze again", () => this.reanalyze(), { kind: "main" })));
+      el("p", {}, failed ? r.error : "Breaks appear here when the analysis is complete."), failed && this.app.may("editor") && button("Analyze again", () => this.reanalyze(), { kind: "main" })));
   }
 
   // --- drawing ---
 
   draw() {
-    this.line.locked = this.busy;
+    this.line.locked = this.locked;
     this.line.set(this.named(), this.selected);
     this.player.setSkips(this.skips());
     this.drawList();
@@ -189,14 +190,14 @@ export class Editor {
       const main = el("button", { type: "button", "aria-current": b.uid === this.selected ? "true" : undefined, onclick: () => { this.select(b.uid); this.go(b.start); } },
         el("i", { class: `badge ${b.kind === "commercial" ? "" : "other"} ${b.on ? "" : "off"}` }, b.number ? String(b.number) : ""),
         el("span", {}, el("b", {}, clock(b.start)), el("small", {}, state || KIND[b.kind])), el("em", {}, length(b.end - b.start)));
-      return el("li", {}, main, this.simple && toggle("", b.on, (v) => this.skip(b, v), { "aria-label": `Skip ${b.label}`, disabled: this.busy }));
+      return el("li", {}, main, this.simple && toggle("", b.on, (v) => this.skip(b, v), { "aria-label": `Skip ${b.label}`, disabled: this.locked }));
     }) : [el("li", { class: "soft none" }, this.record.edited ? "Breaks deleted from this recording." : "No breaks")]));
     this.list.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
   }
 
   drawInspector() {
-    const b = this.choice, off = { disabled: this.busy };
-    for (const t of this.tools) t.disabled = !b || this.busy;
+    const b = this.choice, off = { disabled: this.locked };
+    for (const t of this.tools) t.disabled = !b || this.locked;
     if (!b) return fillIn(this.info, el("h2", {}, "Inspector"), el("p", { class: "soft" }, this.breaks.length ? "No break selected" : "No breaks"), this.recording());
     const edge = (side, text) => {
       const field = el("input", { type: "text", value: clock(b[side], 2), ...off, spellcheck: false, autocomplete: "off", "aria-label": text,
@@ -240,8 +241,8 @@ export class Editor {
       const some = this.breaks.some((b) => b.on);
       if (r.corrected && !r.edited) list.push(el("span", { class: "soft done wide" }, icon("check"), "Reviewed"));
       if (r.edited) list.push(el("span", { class: "soft done wide" }, icon("check"), "Breaks deleted"));
-      if (r.corrected && some && !this.simple) list.push(button("Delete breaks", () => this.deleteBreaks(), { icon: "trash", kind: "risky" }));
-      if (!r.corrected && r.status === "done") list.push(button("Mark reviewed", () => this.save(), { kind: "main" }));
+      if (r.corrected && some && !this.simple && this.app.may("admin")) list.push(button("Delete breaks", () => this.deleteBreaks(), { icon: "trash", kind: "risky" }));
+      if (!r.corrected && r.status === "done" && this.app.may("editor")) list.push(button("Mark reviewed", () => this.save(), { kind: "main" }));
     }
     this.app.actions(list);
   }
@@ -253,7 +254,7 @@ export class Editor {
     const steps = { queued: "Queued", writing: "Writing new file", verifying: "Verifying new file" }, names = Object.keys(steps);
     this.screen.append(el("div", { class: "overlay", onclick: (e) => e.stopPropagation() }, edit.state === "failed"
       ? el("div", { class: "glass" }, el("h2", {}, "Breaks not deleted"), el("p", {}, edit.error), el("p", {}, "The recording is unchanged."),
-        button("Dismiss", async () => { await this.act(() => call(`recordings/${this.id}/delete-breaks`, "DELETE")); }))
+        this.app.may("admin") && button("Dismiss", async () => { await this.act(() => call(`recordings/${this.id}/delete-breaks`, "DELETE")); }))
       : el("div", { class: "glass" }, el("h2", {}, "Deleting breaks"), el("ol", {}, names.map((n) => el("li", { class: n === edit.state ? "now" : names.indexOf(n) < names.indexOf(edit.state) ? "past" : "" }, steps[n]))),
         el("p", { class: "soft" }, "The original is replaced after verification."))));
   }
@@ -332,7 +333,7 @@ export class Editor {
   }
 
   change(work) {
-    if (this.busy) return;
+    if (this.locked) return;
     const before = JSON.stringify(this.breaks);
     work();
     this.breaks.sort((a, b) => a.start - b.start);
@@ -373,7 +374,7 @@ export class Editor {
   }
 
   restore(from, to) {
-    if (!from.length || this.busy) return;
+    if (!from.length || this.locked) return;
     to.push(JSON.stringify(this.breaks));
     this.breaks = JSON.parse(from.pop());
     if (!this.choice) this.selected = this.breaks[0]?.uid ?? null;
@@ -461,7 +462,7 @@ export class Editor {
   async deleteBreaks() {
     const r = this.record, chosen = this.breaks.filter((b) => b.on), sum = (list) => list.reduce((s, b) => s + b.end - b.start, 0);
     if (r.obstacle) {
-      return ask({ title: "Breaks cannot be deleted", cancel: "Close", body: [r.obstacle, /read-only/.test(r.obstacle) ? "To allow changes, remove “:ro” from the recordings volume in the compose file, then recreate the container." : ""].filter(Boolean) });
+      return ask({ title: "Breaks cannot be deleted", cancel: "Close", body: [r.obstacle, /read-only/.test(r.obstacle) ? "Remove “:ro” from the recordings volume in the compose file, then recreate the container." : /permission/.test(r.obstacle) ? "Use the “user” and “cap_add” lines of the sample compose file, then recreate the container." : ""].filter(Boolean) });
     }
     const line = (text, list) => list.length > 0 && [el("dt", {}, text), el("dd", {}, length(sum(list)))], of = (k) => chosen.filter((b) => b.kind === k);
     const sure = await ask({ title: "Delete breaks from this recording?", danger: true, action: "Delete permanently", body: [

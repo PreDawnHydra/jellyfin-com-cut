@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from comcut import export, features
+from comcut.accounts import Accounts
 from comcut.detect import Settings
 from comcut.library import Library
 from comcut.service import Service
@@ -68,12 +69,14 @@ def place(tmp_path, tape):
     while service.work():
         pass
     assert library.all()[0]["status"] == "done", library.all()[0]["error"]
-    server = make_server(("127.0.0.1", 0), library, service)
+    accounts = Accounts(library.data)
+    server = make_server(("127.0.0.1", 0), library, service, accounts)
+    cookie = f"comcut_session={accounts.begin(accounts.first('boss', 'long enough')['id'])}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(path, method="GET", body=None):
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/recordings{path}", method=method,
-                                         data=None if body is None else json.dumps(body).encode(), headers={"X-ComCut": "1"})
+                                         data=None if body is None else json.dumps(body).encode(), headers={"X-ComCut": "1", "Cookie": cookie})
         try:
             with urllib.request.urlopen(request, timeout=30) as reply:
                 data = reply.read()
@@ -84,6 +87,7 @@ def place(tmp_path, tape):
     yield library, service, file, call
     server.shutdown()
     server.server_close()
+    accounts.close()
     library.close()
 
 
@@ -166,7 +170,7 @@ def test_read_only_folders(place):
     try:
         if export.obstacle(service.folder, SHOWN) is None:
             pytest.skip("this user may write everywhere")
-        assert "read-only" in call(f"/{rid}")[1]["obstacle"]
+        assert "no write permission" in call(f"/{rid}")[1]["obstacle"]
         library.correct(rid, CUTS)
         assert call(f"/{rid}/delete-breaks", "POST", {"breaks": [[b["start"], b["end"]] for b in CUTS]})[0] == 409
     finally:

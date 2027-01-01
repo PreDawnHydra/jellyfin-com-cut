@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import logging
 import os
@@ -38,6 +39,7 @@ def _clock(t: float) -> str:
 
 
 def serve(args) -> None:
+    from .accounts import Accounts
     from .library import Library
     from .service import Service, whoami
     from .web import make_server
@@ -55,7 +57,8 @@ def serve(args) -> None:
                  "Give that user the folder, or use a Docker volume as in the sample compose file.")
     library = Library(args.data, _settings())
     service = Service(library, args.recordings, int(_number("COMCUT_THREADS", 2)), _number("COMCUT_SETTLE", 120))
-    server = make_server((args.host, args.port), library, service)
+    accounts = Accounts(args.data)
+    server = make_server((args.host, args.port), library, service, accounts)
     service.start()
 
     def stop(*_):
@@ -64,8 +67,26 @@ def serve(args) -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     logging.getLogger("comcut").info("Com-Cut %s is watching %s, web interface on port %d", __version__, args.recordings, args.port)
+    if accounts.empty():
+        logging.getLogger("comcut").warning("No account exists. Open the web interface to create the administrator account.")
     server.serve_forever()
     service.stop()
+
+
+def password(args) -> None:
+    """A way back in for whoever can reach the container."""
+    from .accounts import Accounts
+
+    if not args.data.is_dir():
+        sys.exit(f"comcut: {args.data} does not exist")
+    if sys.stdin.isatty():
+        word = getpass.getpass("New password: ")
+        if word != getpass.getpass("Repeat password: "):
+            sys.exit("comcut: the passwords differ")
+    else:
+        word = sys.stdin.readline().rstrip("\n")
+    created = Accounts(args.data).reset(args.name, word)
+    print(f"Administrator {args.name} created." if created else f"Password of {args.name} changed.")
 
 
 def _analyse(path: Path):
@@ -158,6 +179,10 @@ def main() -> None:
     p.add_argument("--recordings", type=Path, default=Path(os.environ.get("COMCUT_RECORDINGS", "/recordings")))
     p.add_argument("--data", type=Path, default=Path(os.environ.get("COMCUT_DATA", "/data")))
     p.set_defaults(run=exam)
+    p = sub.add_parser("password", help="set the password of an account, or create an administrator")
+    p.add_argument("name")
+    p.add_argument("--data", type=Path, default=Path(os.environ.get("COMCUT_DATA", "/data")))
+    p.set_defaults(run=password)
     args = parser.parse_args()
     logging.basicConfig(level=os.environ.get("COMCUT_LOG", "INFO").upper(), format="%(asctime)s %(levelname)s %(message)s")
     try:

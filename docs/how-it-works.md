@@ -113,6 +113,26 @@ to the break is dropped at the join. Then the new file is analyzed completely, a
 compared with the original for every part. Only if all of them match does the new file take the place of the
 original, in one step. If the original changed in the meantime, or anything fails, it stays as it was.
 
+The new file keeps the owner, permissions and date of the original (five seconds later, so that Jellyfin reads
+it again).
+
+## Accounts
+
+Accounts are kept in a database of their own, `/data/accounts.db`. Passwords are stored as scrypt hashes and
+sessions as hashes of their tokens, so neither can be read from the file. After five wrong passwords for a
+name, sign-in for that name pauses for 30 seconds, and longer with every further one, up to five minutes.
+
+These addresses answer without signing in, because the plugin and Docker's health check use them:
+
+| Address | Gives or takes |
+|---|---|
+| `GET /api/status` | Version and number of recordings |
+| `GET /api/segments` | The breaks of a recording, by file name |
+| `GET /api/changes` | Which recordings changed, by file name |
+| `PUT /api/padding` | The padding set in Jellyfin |
+
+Everything else needs a session with the right role.
+
 ## When television changes
 
 Three things keep Com-Cut from getting worse unnoticed.
