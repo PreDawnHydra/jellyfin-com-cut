@@ -95,6 +95,31 @@ def test_a_captioned_advert_is_still_an_advert():
     assert close(breaks(detect(tape.features())), [(400, 550)])
 
 
+def test_an_opening_without_the_logo_is_still_the_show():
+    """Stations hide the logo for titles and sponsors. Many short scenes are not many proofs."""
+    tape = Tape().show(500).ads(30, 15, 30, 15, 30)
+    for scene in (22, 37, 27, 52, 33):
+        tape.show(scene, logo=False)
+    found = [b for b in detect(tape.show(18, logo=False, fade=False).show(600).features()).breaks if b.confidence >= 0.6]
+    assert len(found) == 1 and abs(found[0].start - 500) < 1 and abs(found[0].end - 620) < 1
+
+
+def test_credits_without_the_logo_are_still_the_show():
+    tape = Tape().show(600).show(18, logo=False)
+    for scene in (22, 37, 27, 52):
+        tape.show(scene, logo=False)
+    found = [b for b in detect(tape.ads(30, 15, 30, 15, 30).show(600).features()).breaks if b.confidence >= 0.6]
+    assert len(found) == 1 and abs(found[0].start - 756) < 1 and abs(found[0].end - 876) < 1
+
+
+def test_an_advert_in_the_colours_of_the_show_does_not_split_a_break():
+    """The logo never came back, so the show did not either."""
+    look = {"colour": 12, "tint": (122, 135)}
+    tape = Tape().show(500).ads(30, 30, 15).ads(82, **look).ads(15, 30, 30).show(600)
+    found = [b for b in detect(tape.features()).breaks if b.confidence >= 0.6]
+    assert len(found) == 1 and abs(found[0].start - 500) < 1 and abs(found[0].end - 732) < 1
+
+
 @pytest.mark.parametrize("logo", [True, False])
 def test_a_recording_of_mostly_adverts_is_doubted_without_a_logo(logo):
     tape = Tape(logo=logo).show(180).ads(*[30] * 12).show(200).ads(*[30] * 12).show(160)

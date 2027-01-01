@@ -17,7 +17,7 @@ import numpy as np
 
 from .features import LEVEL_RATE, Features
 
-ALGORITHM = 3
+ALGORITHM = 4
 
 # Adverts are sold in these lengths, in seconds. The library adds others when they become common.
 SPOTS = np.array([10, 15, 20, 30, 45, 60, 75, 90, 120, 180], np.float64)
@@ -28,7 +28,12 @@ QUIET_LINES = 15  # seconds without captions that mean more than a pause in the 
 LUCK_SAMPLE = 300  # junctions are enough to see what chance can do
 LOOKS = 14.0  # what the look of one advert says at most
 LEAST_ADS = 60  # seconds of adverts it takes to know what they look like here
-LONG_OFF = 0.04  # what every further second without the station logo adds
+NO_LOGO = 3.0  # what a missing station logo says about a whole break, however many adverts are in it
+LONG_OFF = 0.04  # and what every second without it adds
+TURN = 5.0  # what a logo says that leaves or returns right at a clear junction
+TURN_SPAN = 8.0  # seconds around the junction to look at
+CLEAR = 0.4  # black or silence, not just a cut
+UNSEEN = 5.0  # what counts against a piece of show between two breaks that never shows the logo
 VOICE = 3.0  # what the caption style says about one advert at most
 MOST_ADS = 0.55  # more of a recording than this is not believed to be adverts unless a logo says so
 CAUTION = 0.03  # what every second of a break has to earn where no station logo vouches for it
@@ -507,13 +512,13 @@ def _schedule(times: np.ndarray, duration: float, settings: Settings) -> np.ndar
 def _logo_score(off: np.ndarray, on: np.ndarray, length: np.ndarray, spots: np.ndarray) -> np.ndarray:
     """What the station logo says about one stretch between two junctions being an advert.
 
-    A logo that is off for ten seconds is nearly as telling as one that is off for forty: stations
-    hide it for whole scenes after a break or during credits, not second by second. A logo that is
-    on speaks for the show, except in a station's own promos, and those have an advert's length.
+    A missing logo says little here. Stations also hide it for opening scenes, credits and sponsors,
+    so one hidden stretch is one observation, and `_search` counts it once for the whole break. A logo
+    that is on speaks for the show, except in a station's own promos, and those have an advert's length.
     A stretch with the logo on most of the time is no advert, whatever its length.
     """
     odd = np.abs(length[..., None] - spots).min(-1) > 0.8
-    return 3.0 * (1 - np.exp(-off / 8)) + LONG_OFF * off - 0.25 * on - np.where((odd | (on > 0.5 * length)) & (on >= 4), 3.0, 0)
+    return LONG_OFF * off - 0.25 * on - np.where((odd | (on > 0.5 * length)) & (on >= 4), 3.0, 0)
 
 
 def _voice_score(own: np.ndarray, other: np.ndarray, odds: tuple[float, float]) -> np.ndarray:
@@ -539,6 +544,18 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
     off, on = (np.interp(times, np.arange(len(grid)), np.concatenate([[0.0], np.cumsum(np.maximum(x, 0))])) for x in (-logo, logo))
     own, other = (np.interp(times, np.arange(len(grid)), np.concatenate([[0.0], np.cumsum(x)])) for x in voices[:2])
     outer = np.where(edge, 0.0, 5.0 * strength - 2.0)
+    # Stations drop the logo with the first advert and bring it back with the show. A logo that
+    # returns in the middle of a scene was hidden by the show itself.
+    turn = TURN * np.where(strength > CLEAR, strength, 0)
+    around = []
+    for x in (-logo, logo):
+        total_x = np.concatenate([[0.0], np.cumsum(np.maximum(x, 0))])
+        here = np.interp(times, np.arange(len(grid)), total_x)
+        for side in (-TURN_SPAN, TURN_SPAN):
+            around.append(np.abs(np.interp(times + side, np.arange(len(grid)), total_x) - here) / TURN_SPAN)
+    off_before, off_after, on_before, on_after = around
+    opens = outer + turn * on_before * off_after
+    closes = outer + turn * off_before * on_after
     inner = np.where(edge, -9.0, 4.0 * strength - 1.6)
     # Strong junctions that a single advert would have to contain count against it.
     skipped = np.concatenate([[0.0], np.cumsum(np.where(edge, 0, np.maximum(strength - 0.55, 0) * 3.5))])
@@ -571,9 +588,10 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
         back[begin:j, j] = lo + pick
 
     length = times[None, :] - times[:, None]
-    gain = chain + outer[:, None] + outer[None, :] + _break_score(np.maximum(length, 0)) + bonus
+    gain = chain + opens[:, None] + closes[None, :] + _break_score(np.maximum(length, 0)) + bonus
     # About a quarter of all airtime is adverts, so a file may well start or stop inside a break.
     gain = gain + 5.5 * (edge[:, None] | edge[None, :])
+    gain = gain + NO_LOGO * (1 - np.exp(-np.maximum(off[None, :] - off[:, None], 0) / 8))
     # Then choose breaks, preferring decent stretches of show in between.
     came = np.full((n, 2), -1, np.int32)
     ended = np.full(n, -np.inf)  # best total with a break ending exactly here
@@ -588,6 +606,8 @@ def _search(junctions: list[Junction], fixed: np.ndarray, seen: np.ndarray, logo
         i = np.arange(j + 1)
         apart = times[j] - times[i]
         cost = np.where(apart < 12, 6.0, np.where(apart < 45, 2.0, 0.0))
+        hidden, shown = off[j] - off[i], on[j] - on[i]
+        cost = cost + np.where(shown < 0.1 * apart, UNSEEN * (1 - np.exp(-hidden / 8)), 0.0)
         value = ended[i] - cost
         value[-1] = -np.inf  # one break may not start where another ends
         p = int(np.argmax(value))

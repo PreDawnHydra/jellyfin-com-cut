@@ -119,29 +119,58 @@ Measured against breaks marked by eye, in seconds. "Skipped" is programme that w
 by mistake, "missed" is adverts left in. [Comskip](https://github.com/erikkaashoek/Comskip) ran on the
 same files for comparison.
 
+### The exam
+
+Five channels Com-Cut had never seen, half an hour each. The breaks were marked first, then a frozen
+version was scored once. It did not do well: it had learned to trust a missing station logo too much.
+That was fixed afterwards, so the last column is no longer a blind test.
+
+| Recording | Adverts | Exam, skipped / missed | Comskip | After the fix |
+|---|---|---|---|---|
+| Court talk, SD | 510 | 4.9 / 0.1 | 4.4 / 0 | 0 / 0.1 |
+| Two 1970s sitcoms, SD | 572 | 28 / 0.3 | 58 / 0.1 | 8.9 / 0.3 |
+| Live football, HD | 350 | 127 / 0.2 | 19 / 1.3 | 94 / 0.2 |
+| Public television, HD, no adverts at all | 0 | 298 / 0 | 165 / 0 | 195 / 0 |
+| Entertainment news, then a quiz, HD, no logo | 824 | 0 / 824 | 356 / 21 | 0 / 824 |
+
+These captures run across the end of one programme into the next, which a recorder never does. Cut the
+way a recorder makes them, one programme with a minute before and three after, eight of the ten newest
+captures give fifteen recordings, which come to this in total:
+
+| | Skipped | Missed, of 3,587 |
+|---|---|---|
+| The exam version | 289 | 16 |
+| After the fix | 132 | 16 |
+
+Of those 132 seconds, 68 are the football opening and 38 come from the channel without a logo. Public
+television comes out right.
+
+### Recordings used for development
+
 | Recording | Adverts | Com-Cut skipped / missed | Comskip skipped / missed |
 |---|---|---|---|
-| **Not used during development** | | | |
-| Drama, SD, 21 min | 474 | 0.2 / 0.1 | 1.9 / 2.0 |
-| Court show, HD, station without a logo, last 15 min | 217 | 18 / 0 | 0 / 172 |
-| **Used to tune Com-Cut** | | | |
-| The same court show, first 10 min | 301 | 21 / 0 | 25 / 83 |
-| 1960s drama, SD, 33 min, with a loss of signal | 636 | 4.6 / 0.2 | 6.2 / 297 |
-| Another episode, 34 min | 664 | 5.2 / 0.1 | 0.2 / 140 |
-| Sitcom, HD, 27 min | 378 | 2.4 / 3.8 | 1.9 / 184 |
-| Crime drama, HD, 27 min | 558 | 55 / 0 | 58 / 33 |
+| Drama, SD, 21 min | 474 | 0.2 / 0.1 | 0.2 / 0.3 |
+| Court show, HD, station without a logo, 25 min | 518 | 3.3 / 0.2 | 24 / 251 |
+| 1960s drama, SD, 33 min, with a loss of signal | 636 | 4.2 / 0.2 | 6.2 / 297 |
+| Another episode, 34 min | 664 | 5.2 / 0.1 | 0.1 / 139 |
+| Sitcom, HD, 27 min | 378 | 2.4 / 3.8 | 0 / 182 |
+| Crime drama, HD, 27 min | 558 | 55 / 0 | 57 / 31 |
+| Films, SD, 30 min | 511 | 1.3 / 0.1 | 0.3 / 30 |
+| Local news, HD, 30 min | 487 | 1.2 / 10 | 0 / 105 |
+| Classic cartoons, SD, 30 min | 541 | 1.0 / 4.2 | 0 / 46 |
+| Game show, then a sitcom, HD, 30 min | 677 | 14 / 0.3 | 36 / 0.4 |
+| Police reality, SD, 30 min | 591 | 0.1 / 0.4 | 1.2 / 0.8 |
 
 Read this with care:
 
-- It is a small test: six recordings, just under three hours. Only the first two rows say something
-  about recordings Com-Cut has not met before.
-- Comskip ran with one general settings file. Tuned per channel it would do better. It also knows nothing
-  about padding, and in the two 1960s episodes the neighbouring programmes count as adverts.
+- It is still a small test: sixteen recordings, just under eight hours, from one place and one week.
+- Only the exam column says how Com-Cut does on recordings it has not met before. A new exam on other
+  channels is needed to say the same about the current version.
+- Comskip ran with one general settings file. Tuned per channel it would do better. Its times were shifted
+  by up to three seconds per file to whatever suits it best. It knows nothing about padding, and in the
+  two 1960s episodes the neighbouring programmes count as adverts.
 - The 55 seconds are the first scene of the next programme, during which the station hid its logo. With
-  the padding known, the same spot came out right (0.2 seconds).
-- On the court show, one break ran 15 seconds into the programme, and the capture's first 21 seconds
-  were taken for part of a break. Stations without a logo are the hardest case. "Ask To Skip" is the
-  safer choice there.
+  the padding known, the same spot came out right.
 
 ## Limits
 
@@ -153,8 +182,9 @@ Read this with care:
 - Breaks that shrink to a single advert are often missed.
 - Captions are only read from transport streams (`.ts`), not from other containers.
 - The new broadcast standard (ATSC 3) can only be judged by its picture: ffmpeg does not decode its sound.
-- When a station hides its logo during the first scene of a programme, that scene can be taken for part
-  of the break. Setting the padding correctly prevents most of this.
+- An opening without the station logo can still be taken for part of a break, above all at the very start
+  of a recording and in live sport. Setting the padding correctly prevents most of this.
+- A file with two different programmes in it can go wrong badly. Com-Cut expects one per recording.
 
 ## Development
 

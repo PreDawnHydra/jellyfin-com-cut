@@ -46,8 +46,11 @@ searches all of them exactly, using dynamic programming. A break is modelled as 
 - Adverts have standard lengths: 10, 15, 20, 30, 45, 60, 75, 90, 120 or 180 seconds. A match counts
   for a break by how unlikely it is as a coincidence. Among many cuts some are bound to be thirty
   seconds apart; among a few it means something.
-- A missing logo counts for a break, but for each advert only once. Stations also hide the logo for
-  whole scenes after a break or during credits.
+- A missing logo counts for a break, but one hidden stretch is one observation, however many scenes are
+  in it. Stations also hide the logo for openings, credits and sponsors.
+- Where the logo comes back says more. After adverts it returns with the show, right at a clear moment.
+  When it returns in the middle of a scene, the show had hidden it.
+- A piece of "show" between two breaks that never shows the logo is probably not the show.
 - A stretch that shows the logo most of the time is no advert.
 - Captions that stop count for a break. So does a change of style, such as from rolling lines to
   complete ones. How much is counted in each recording: on some channels a tenth of the adverts are
