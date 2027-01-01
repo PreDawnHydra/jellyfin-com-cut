@@ -21,56 +21,81 @@ There are two parts: a scanner (Python, in Docker) and a small Jellyfin plugin t
 
 ## Install
 
-You need Docker and Jellyfin 12.4.
+You need Docker, and Jellyfin 12.4 or newer. Nothing has to be built.
 
-### 1. The scanner
+### 1. Start the scanner
 
-```bash
-git clone https://github.com/PreDawnHydra/jellyfin-com-cut.git
+Save this as `docker-compose.yml` in a folder of its own, put your recordings folder in the marked line,
+and run `docker compose up -d` there. Tools such as Portainer and Container Station take the same text.
+
+```yaml
+services:
+  comcut:
+    image: ghcr.io/predawnhydra/com-cut:latest
+    container_name: comcut
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    volumes:
+      - /path/to/recordings:/recordings:ro   # CHANGE the part before :/recordings:ro
+      - comcut-data:/data
+    cpus: 2
+    mem_limit: 1g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  comcut-data:
 ```
 
-In `docker-compose.yml`, set the path to your recordings, the padding you use in Jellyfin, and the user
-that may read the recordings. Create the data folder as that user, then start it:
+The same file [with more comments](docker-compose.yml) is in this repository. If you do not have Jellyfin
+yet, [this one](examples/jellyfin-and-com-cut.yml) starts both.
 
-```bash
-cd jellyfin-com-cut && mkdir -p data && docker compose up -d --build
-```
+Your recordings show up at `http://<your server>:8099`.
 
-The review page is at `http://<your server>:8099`.
+> That page has no login. Anyone on your network can open it, see frames from your recordings and change
+> breaks. Do not expose it to the internet.
 
-> The review page has no login. Anyone on your network can open it, see frames from your recordings and
-> change breaks. Do not expose it to the internet.
+### 2. Add the plugin to Jellyfin
 
-### 2. The plugin
+1. Open Dashboard, Plugins, Manage Repositories, New Repository. Name it Com-Cut and enter this address:
 
-Build it with Docker; no .NET installation is needed:
+   ```
+   https://github.com/PreDawnHydra/jellyfin-com-cut/releases/latest/download/manifest.json
+   ```
 
-```bash
-docker run --rm -v "$PWD/plugin:/src:ro" -v "$PWD/dist:/out" mcr.microsoft.com/dotnet/sdk:10.0 sh -c "cp -r /src /tmp/p && dotnet publish /tmp/p/Jellyfin.Plugin.ComCut -c Release -o /out"
-```
+2. Go back to Plugins, choose Available, open Com-Cut and install it.
+3. Restart Jellyfin.
+4. Open Dashboard, Plugins, Com-Cut, Settings. It should say "Connected". If the scanner runs on another
+   computer than Jellyfin, enter its address there.
 
-1. Create the folder `plugins/Com-Cut_0.1.0.0` in Jellyfin's config folder and copy
-   `dist/Jellyfin.Plugin.ComCut.dll` into it.
-2. Restart Jellyfin.
-3. Open Dashboard, Plugins, Com-Cut and enter the scanner's address as Jellyfin sees it, for example
-   `http://192.168.1.10:8099`.
+### 3. Turn on the Skip button
 
-### 3. In each player
+Jellyfin ignores commercial markers until a viewer asks for them. In each player: Settings, Playback, Media
+Segment Actions, Commercial Segments. Choose "Ask To Skip" or "Skip". Not every Jellyfin app supports this
+yet.
 
-Jellyfin ignores commercial markers until a viewer asks for them: Settings, Playback, Media Segment
-Actions, Commercial Segments. Choose "Ask To Skip" or "Skip". Not every Jellyfin app supports this yet.
+That is all. New recordings are analysed about two minutes after they finish. The markers show up in
+Jellyfin within a minute of that, once the recording is in a library.
 
-New recordings are analysed about two minutes after they finish. The markers show up in Jellyfin within
-a minute of that, once the recording is in a library.
+### If something is wrong
+
+| What you see | What to do |
+|---|---|
+| "No scanner found" or "Not connected" | Check that the container runs (`docker ps`) and that its port is 8099. If the scanner is on another computer, or a firewall is in between, enter `http://<its address>:8099`. |
+| "The scanner sees no recordings yet" | The path in the compose file is not the folder Jellyfin records to. Look it up in Jellyfin under Dashboard, Live TV, DVR. If Jellyfin runs in Docker, that is the path inside its container; the compose file needs the one on the server. |
+| "Com-Cut may not read…" | Set `user:` in the compose file to the owner of the recordings (`ls -n` shows the numbers), or to `"0:0"` if that is root. The folder stays read-only. |
+| "None of them is in a Jellyfin library" | Add the recordings folder to a library in Jellyfin. |
+| No Skip button | See step 3, and try the browser: not every app has it. |
 
 ## Settings
 
-All settings are environment variables of the scanner.
+None of these are needed. They are environment variables of the scanner.
 
 | Name | Default | Meaning |
 |---|---|---|
-| `COMCUT_PRE_PADDING` | `0` | Seconds that Jellyfin starts recordings early |
-| `COMCUT_POST_PADDING` | `0` | Seconds that Jellyfin stops recordings late |
+| `COMCUT_PRE_PADDING` | from Jellyfin | Seconds that recordings start early. Only needed without the plugin |
+| `COMCUT_POST_PADDING` | from Jellyfin | Seconds that recordings stop late. If either is set, Jellyfin's are not used |
 | `COMCUT_MARK_PADDING` | `1` | Also skip the neighbouring programmes caught by the padding |
 | `COMCUT_MIN_CONFIDENCE` | `0.6` | Breaks below this are shown for review but not skipped |
 | `COMCUT_THREADS` | `2` | Threads for decoding |
@@ -93,21 +118,24 @@ about half a second off. An existing file is never overwritten.
 
 ## Updating
 
-Every recording you correct becomes an exam question. Before you switch to a new version, let it take
-the exam. This changes nothing, and fails if the new version does worse on your own recordings:
+Jellyfin updates the plugin from its catalog. For the scanner:
 
 ```bash
-git pull && docker compose build && docker compose run --rm comcut exam
+docker compose pull && docker compose up -d
 ```
 
-Then start it. Recordings are judged again from their stored measurements, or decoded again if the
-new version measures something new. Your corrections stay as they are.
+Recordings are judged again from their stored measurements, or decoded again if the new version measures
+something new. Your corrections stay as they are.
+
+Every recording you correct becomes an exam question. To let a new version take the exam before you switch
+to it, run this after the pull. It changes nothing, and fails if the new version does worse on your own
+recordings:
 
 ```bash
-docker compose up -d
+docker compose run --rm comcut exam
 ```
 
-If you skip the exam, the review page still tells you when an update did worse.
+If you skip it, the review page still tells you when an update did worse.
 
 The plugin is tried every week against the current and the unreleased Jellyfin
 ([workflow](.github/workflows/jellyfin.yml)), so a Jellyfin update that breaks it should not come as a
@@ -200,7 +228,7 @@ Read this with care:
 - Captions are only read from transport streams (`.ts`), not from other containers.
 - The new broadcast standard (ATSC 3) can only be judged by its picture: ffmpeg does not decode its sound.
 - An opening without the station logo can still be taken for part of a break, above all at the very start
-  of a recording and in live programmes. Setting the padding correctly prevents most of this.
+  of a recording and in live programmes. Knowing the padding, which the plugin passes on, prevents most of this.
 - A file with two different programmes in it can go wrong badly. Com-Cut expects one per recording.
 
 ## Development
@@ -208,6 +236,25 @@ Read this with care:
 ```bash
 cd scanner && pip install -e ".[dev]" && pytest
 ```
+
+Build the image and the plugin yourself with Docker:
+
+```bash
+docker build -t com-cut:test scanner
+```
+
+```bash
+docker run --rm -v "$PWD/plugin:/src:ro" -v "$PWD/dist:/out" mcr.microsoft.com/dotnet/sdk:10.0 sh -c "cp -r /src /tmp/p && dotnet publish /tmp/p/Jellyfin.Plugin.ComCut -c Release -o /out"
+```
+
+Try both in a throwaway Jellyfin:
+
+```bash
+python3 plugin/test/check.py --scanner com-cut:test --plugin dist/Jellyfin.Plugin.ComCut.dll
+```
+
+To publish a version, set it in `scanner/comcut/__init__.py` and the plugin's `.csproj`, describe it in
+[CHANGELOG.md](CHANGELOG.md), and push a tag such as `v1.2.3`. GitHub builds, tests and publishes the rest.
 
 [How it works](docs/how-it-works.md) explains the detection. The tests build their own recordings, so no
 broadcast material is needed or included.

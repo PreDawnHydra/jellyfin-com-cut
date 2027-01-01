@@ -15,6 +15,10 @@ from .media import MediaError
 log = logging.getLogger("comcut")
 
 
+def whoami() -> str:
+    return f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "unknown"
+
+
 class Service(threading.Thread):
     def __init__(self, library: Library, folder: Path, threads: int = 0, settle: float = 120, every: float = 30):
         super().__init__(daemon=True, name="analysis")
@@ -22,17 +26,21 @@ class Service(threading.Thread):
         self.threads, self.settle, self.every = threads, settle, every
         self.current: dict | None = None
         self.folder_ok = True
+        self.folder_problem = ""
         self.wake = threading.Event()
         self.second_look: set[int] = set()  # recordings to judge again after someone's correction
         self.told: set[str] = set()  # notices that are in the log already
         self.stopping = False
 
+    def trouble(self, text: str) -> None:
+        if text != self.folder_problem:
+            log.warning("%s", text)
+        self.folder_ok, self.folder_problem = False, text
+
     def scan(self) -> None:
         """Note every finished recording. A file still growing is left for a later round."""
         if not self.folder.is_dir():
-            if self.folder_ok:
-                log.warning("The recordings folder %s is not there", self.folder)
-            self.folder_ok = False
+            self.trouble(f"The recordings folder {self.folder} is not there")
             return
         seen: dict[str, tuple[int, float]] = {}
         busy: set[str] = set()
@@ -55,11 +63,13 @@ class Service(threading.Thread):
                     seen[path] = (info.st_size, info.st_mtime)
         if failed or (not seen and not busy and any(r["status"] != "missing" for r in self.library.all())):
             # A share that failed to mount looks exactly like everything having been deleted.
-            if self.folder_ok:
-                log.warning("Could not read all of %s; keeping what is known", self.folder)
-            self.folder_ok = False
+            if any(isinstance(exc, PermissionError) for exc in failed):
+                self.trouble(f"Com-Cut may not read all of the recordings folder. It runs as user {whoami()}; "
+                             "set `user:` in the compose file to one that may")
+            else:
+                self.trouble(f"Could not read all of {self.folder}; keeping what is known")
             return
-        self.folder_ok = True
+        self.folder_ok, self.folder_problem = True, ""
         for row in self.library.all():
             if row["path"] in busy:
                 seen[row["path"]] = (row["size"], row["mtime"])
@@ -73,6 +83,9 @@ class Service(threading.Thread):
         self.current = {"id": rid, "path": row["path"], "since": started}
         log.info("Analysing %s", row["path"])
         try:
+            if not os.access(path, os.R_OK):
+                raise MediaError(f"Com-Cut may not read this file. It runs as user {whoami()}; set `user:` in the compose file "
+                                 "to one that may, then press Analyse again")
             store = self.library.features_file(rid)
             try:
                 f = features.Features.load(store)
@@ -87,7 +100,7 @@ class Service(threading.Thread):
             self.reconsider(shared)
             self.report()
         except MediaError as exc:
-            log.warning("%s", exc)
+            log.warning("%s: %s", row["path"], exc)
             self.library.fail(rid, str(exc))
         except Exception as exc:
             log.exception("Could not analyse %s", row["path"])
@@ -114,14 +127,18 @@ class Service(threading.Thread):
             except (OSError, ValueError, KeyError):
                 continue
 
+    def look_again(self) -> None:
+        while self.second_look and not self.stopping:
+            self.reconsider({self.second_look.pop()})
+
     def run(self) -> None:
         while not self.stopping:
             try:
                 self.scan()
-                while self.second_look:
-                    self.reconsider({self.second_look.pop()})
+                self.look_again()
                 while not self.stopping and (row := self.library.next_waiting()) is not None:
                     self.analyse(row)
+                    self.look_again()
                     self.scan()
             except Exception:
                 log.exception("Something went wrong while looking for recordings")

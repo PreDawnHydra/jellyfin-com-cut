@@ -123,6 +123,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Content-Security-Policy",
                              "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:")
+            if status >= 400 and self.command not in ("GET", "HEAD"):
+                self.send_header("Connection", "close")  # what was sent along may still be unread
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
@@ -159,6 +161,8 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             return self.error(404, "not found")
 
         def body(self):
+            if self.headers.get("Transfer-Encoding"):
+                raise ValueError("send the data with a Content-Length")
             length = int(self.headers.get("Content-Length") or 0)
             if length > _MAX_BODY:
                 self.close_connection = True
@@ -197,7 +201,9 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
             rows = library.all()
             now = service.current
             self.json({
-                "version": __version__, "revision": library.revision(), "folder_ok": service.folder_ok,
+                "app": "com-cut", "version": __version__, "revision": library.revision(),
+                "folder_ok": service.folder_ok, "folder_problem": service.folder_problem, "padding": library.padding(),
+                "recordings": sum(r["status"] != "missing" for r in rows), "failed": sum(r["status"] == "failed" for r in rows),
                 "waiting": sum(r["status"] == "waiting" for r in rows), "current": now,
                 "min_confidence": library.settings.min_confidence, "notices": library.notices(),
             })
@@ -260,7 +266,16 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         def changes(self, *, query):
             since = int(query.get("since", "0"))
             rows = [r for r in library.all() if r["revision"] > since and r["status"] == "done"]
-            self.json({"library": library.identity, "revision": library.revision(), "paths": [r["path"] for r in sorted(rows, key=lambda r: r["revision"])]})
+            self.json({"library": library.identity, "revision": library.revision(), "padding": library.padding(),
+                       "paths": [r["path"] for r in sorted(rows, key=lambda r: r["revision"])]})
+
+        def padding(self, *, query):
+            told = self.body()
+            if not isinstance(told, dict):
+                raise ValueError("expected pre and post")
+            service.second_look.update(library.set_padding(told.get("pre"), told.get("post")))
+            service.wake.set()
+            self.json({"ok": True, "padding": library.padding()})
 
     H = Handler
     ROUTES = [(verb, re.compile(pattern), action) for verb, pattern, action in (
@@ -270,6 +285,7 @@ def make_server(address: tuple[str, int], library: Library, service: Service) ->
         ("PUT", r"/api/recordings/(\d{1,12})/breaks", H.save), ("DELETE", r"/api/recordings/(\d{1,12})/breaks", H.undo),
         ("POST", r"/api/recordings/(\d{1,12})/rescan", H.rescan),
         ("GET", r"/api/segments", H.segments), ("GET", r"/api/changes", H.changes),
+        ("PUT", r"/api/padding", H.padding),
     )]
     server = ThreadingHTTPServer(address, Handler)
     server.daemon_threads = True

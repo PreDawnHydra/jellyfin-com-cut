@@ -1,0 +1,35 @@
+# Jellyfin and Com-Cut together, for a new server.
+# Change the two marked lines, then run: docker compose -f jellyfin-and-com-cut.yml up -d
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    ports:
+      - "8096:8096"
+    volumes:
+      # CHANGE THIS: the folder with your media. In Jellyfin it is called /media.
+      - /path/to/media:/media
+      - jellyfin-config:/config
+      - jellyfin-cache:/cache
+
+  comcut:
+    image: ghcr.io/predawnhydra/com-cut:latest
+    container_name: comcut
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    volumes:
+      # CHANGE THIS: the folder Jellyfin records to. Set the same one in Jellyfin under Live TV,
+      # where this example would be /media/recordings. "ro" means read-only.
+      - /path/to/media/recordings:/recordings:ro
+      - comcut-data:/data
+    cpus: 2
+    mem_limit: 1g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  jellyfin-config:
+  jellyfin-cache:
+  comcut-data:

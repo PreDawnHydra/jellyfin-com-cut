@@ -3,11 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   scanner:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t com-cut:test scanner
@@ -23,7 +28,23 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet publish plugin/Jellyfin.Plugin.ComCut -c Release -o dist
+      - run: python3 plugin/package.py --dll dist/Jellyfin.Plugin.ComCut.dll --url http://shop:8000 --out release
       - uses: actions/upload-artifact@v4
         with:
           name: com-cut-plugin
-          path: dist/Jellyfin.Plugin.ComCut.dll
+          path: |
+            dist/Jellyfin.Plugin.ComCut.dll
+            release/
+  newcomer:
+    # Follows the README: the sample compose file, then the plugin from Jellyfin's catalog.
+    needs: plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: com-cut-plugin
+      - run: docker compose -f examples/jellyfin-and-com-cut.yml config -q
+      - run: docker build -q -t com-cut:test scanner
+      - run: python3 plugin/test/check.py --scanner com-cut:test --catalog release

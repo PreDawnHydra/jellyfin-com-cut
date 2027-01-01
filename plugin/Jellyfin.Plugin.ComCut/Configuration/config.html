@@ -2,41 +2,129 @@
 <html>
 <body>
 <div id="ComCutPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
-  <div data-role="content">
-    <div class="content-primary">
-      <h1>Com-Cut</h1>
-      <form id="ComCutForm">
-        <div class="inputContainer">
-          <label class="inputLabel inputLabelUnfocused" for="ComCutUrl">Scanner address</label>
-          <input id="ComCutUrl" type="url" is="emby-input" required>
-          <div class="fieldDescription">Where the Com-Cut scanner runs, as seen from the Jellyfin server.</div>
+    <div data-role="content">
+        <div class="content-primary">
+            <h1>Com-Cut</h1>
+            <h2 id="ComCutState" role="status"></h2>
+            <ul id="ComCutFacts"></ul>
+            <form id="ComCutForm">
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="ComCutUrl">Scanner address</label>
+                    <input id="ComCutUrl" type="text" is="emby-input" placeholder="Found automatically" autocomplete="off" spellcheck="false">
+                    <div class="fieldDescription">Leave this empty if the scanner runs on the same computer as Jellyfin. Otherwise enter where it runs, for example http://192.168.1.10:8099.</div>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Save and check</span></button>
+            </form>
+            <h2>Turn on the Skip button</h2>
+            <p>Jellyfin leaves this to each viewer. In every player: Settings, Playback, Media Segment Actions, Commercial Segments. Choose "Ask To Skip", or "Skip" to skip without asking.</p>
         </div>
-        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
-      </form>
-      <p>Each viewer decides what happens at a commercial break: Settings, Playback, Media Segment Actions, Commercial Segments.</p>
     </div>
-  </div>
-  <script>
-    (function () {
-      var id = '5b0f3a4e-8c55-4f0a-9f5e-0c7a1d2b6e93';
-      var page = document.querySelector('#ComCutPage');
-      page.addEventListener('pageshow', function () {
-        Dashboard.showLoadingMsg();
-        ApiClient.getPluginConfiguration(id).then(function (config) {
-          page.querySelector('#ComCutUrl').value = config.ScannerUrl;
-          Dashboard.hideLoadingMsg();
-        });
-      });
-      page.querySelector('#ComCutForm').addEventListener('submit', function (event) {
-        event.preventDefault();
-        Dashboard.showLoadingMsg();
-        ApiClient.getPluginConfiguration(id).then(function (config) {
-          config.ScannerUrl = page.querySelector('#ComCutUrl').value.trim();
-          return ApiClient.updatePluginConfiguration(id, config);
-        }).then(Dashboard.processPluginConfigurationUpdateResult);
-      });
-    })();
-  </script>
+    <script>
+        (function () {
+            var id = '5b0f3a4e-8c55-4f0a-9f5e-0c7a1d2b6e93';
+            var page = document.querySelector('#ComCutPage');
+            var field = page.querySelector('#ComCutUrl');
+            var latest = 0;
+
+            function count(n, one, many) {
+                return n + ' ' + (n === 1 ? one : many);
+            }
+
+            function show(title, facts) {
+                page.querySelector('#ComCutState').textContent = title;
+                page.querySelector('#ComCutFacts').replaceChildren.apply(page.querySelector('#ComCutFacts'), facts.map(function (fact) {
+                    var line = document.createElement('li');
+                    line.append(fact);
+                    return line;
+                }));
+            }
+
+            // The browser is on another computer, so a name that only Docker knows is of no use to it.
+            function reviewPage(report) {
+                var url = new URL(report.Address);
+                if (report.Automatic) {
+                    url = new URL('http://' + window.location.hostname + ':' + url.port);
+                }
+
+                var link = document.createElement('a');
+                link.href = url.href;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.className = 'button-link';
+                link.textContent = url.href;
+                var line = document.createElement('span');
+                line.append('See and correct the breaks: ', link);
+                return line;
+            }
+
+            function facts(report) {
+                var scanner = report.Scanner;
+                var list = [reviewPage(report)];
+                if (!scanner.FolderOk) {
+                    list.push(scanner.FolderProblem || 'The scanner cannot read the recordings folder.');
+                } else if (!scanner.Recordings) {
+                    list.push('The scanner sees no recordings yet. If you have some, check the recordings folder in the compose file.');
+                } else {
+                    list.push(count(scanner.Recordings, 'recording', 'recordings') + ', ' + report.Analysed + ' analysed, ' + scanner.Waiting + ' waiting' +
+                        (scanner.Failed ? ', ' + scanner.Failed + ' could not be analysed (the review page says why)' : '') + '.');
+                }
+
+                if (report.Analysed) {
+                    list.push(report.InLibrary ? 'In a Jellyfin library: ' + report.InLibrary + ' of ' + report.Analysed + '.'
+                        : 'None of them is in a Jellyfin library. Add the recordings folder under Dashboard, Libraries.');
+                }
+
+                if (scanner.Padding) {
+                    list.push('Recordings start ' + scanner.Padding.Pre + ' s early and stop ' + scanner.Padding.Post + ' s late, ' +
+                        (scanner.Padding.ByHand ? 'as set at the scanner.' : 'as set in Jellyfin under Live TV.'));
+                }
+
+                return list;
+            }
+
+            function check() {
+                var turn = ++latest;
+                show('Looking for the scanner…', []);
+                ApiClient.getJSON(ApiClient.getUrl('ComCut/Status')).then(function (report) {
+                    if (turn !== latest) {
+                        return;
+                    }
+
+                    if (report.Scanner) {
+                        show('Connected to Com-Cut ' + report.Scanner.Version, facts(report));
+                    } else if (report.Automatic) {
+                        show('No scanner found', ['Start the scanner first. If it runs on another computer or port, enter its address below.']);
+                    } else {
+                        show('Not connected', ['No scanner at ' + report.Address + ' (' + report.Problem + '). Check the address, and that the scanner is running.']);
+                    }
+                }, function () {
+                    if (turn === latest) {
+                        show('The connection could not be checked', ['Reload this page. If that does not help, restart Jellyfin.']);
+                    }
+                });
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(id).then(function (config) {
+                    field.value = config.ScannerUrl;
+                    Dashboard.hideLoadingMsg();
+                    check();
+                });
+            });
+            page.querySelector('#ComCutForm').addEventListener('submit', function (event) {
+                event.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(id).then(function (config) {
+                    config.ScannerUrl = field.value.trim();
+                    return ApiClient.updatePluginConfiguration(id, config);
+                }).then(function (result) {
+                    Dashboard.processPluginConfigurationUpdateResult(result);
+                    check();
+                });
+            });
+        })();
+    </script>
 </div>
 </body>
 </html>
