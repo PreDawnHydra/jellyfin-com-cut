@@ -77,13 +77,14 @@ def test_a_learned_length_helps():
 # --- the channel ---
 
 
-def test_station_is_read_from_the_stream(tmp_path):
-    pat = bytes([0, 0xB0, 13, 0x04, 0xD2, 0xC1, 0, 0, 0, 5, 0xE0 | 1, 0, 1, 2, 3, 4])
+@pytest.mark.parametrize("owner, number, name", [(0x04D2, 5, "1234.5"), (1, 3, "1.3"), (1, 1, "")])  # the last is ffmpeg's own
+def test_station_is_read_from_the_stream(tmp_path, owner, number, name):
+    pat = bytes([0, 0xB0, 13, owner >> 8, owner & 255, 0xC1, 0, 0, 0, number, 0xE0 | 1, 0, 1, 2, 3, 4])
     packet = bytes([0x47, 0x40, 0, 0x10, 0]) + pat
     data = (packet + b"\xff" * (188 - len(packet))) + television([(0, 0)] * 300)
     path = tmp_path / "x.ts"
     path.write_bytes(data)
-    assert stream.station(path) == "1234.5"
+    assert stream.station(path) == name
 
 
 def test_a_file_without_a_station(tmp_path):
@@ -253,4 +254,5 @@ def test_a_database_from_an_older_version_still_opens(tmp_path):
     assert library.notices() == [] and library.lengths() == []
     library.judge(row["id"], episode(1, (30, 30)))
     assert library.get(row["id"])["station"] == "100.1"
+    assert library.exam()["worse"]  # nothing was the right answer, and the first version had it
     library.close()

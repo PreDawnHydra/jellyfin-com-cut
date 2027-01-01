@@ -1,7 +1,7 @@
 services:
   comcut:
     build: ./scanner
-    image: com-cut:0.1.0
+    image: com-cut:0.2.0
     container_name: comcut
     restart: unless-stopped
     # Whoever may read the recordings and write ./data. Run `id` to see yours.

@@ -426,6 +426,7 @@ class Library:
         with self.lock:
             before = self.get(rid)
             row_before = self.published(before) if before["automatic"] else None
+            self._mark(rid)  # the answer that is about to be replaced, in case nobody scored it yet
             self.db.execute("UPDATE recordings SET status = 'done', error = NULL, analysed = ?, automatic = ?, extra = ?, station = ?, facts = ? WHERE id = ?",
                             (time.time(), json.dumps(breaks), json.dumps(extra), features.station, json.dumps(facts), rid))
             self._mark(rid)

@@ -52,6 +52,8 @@ def station(path) -> str:
             owner = int(row[at + 3]) << 8 | int(row[at + 4])
             numbers = [int(row[k]) << 8 | int(row[k + 1]) for k in range(at + 8, min(end, PACKET - 3), 4)]
             numbers = [x for x in numbers if x]
+            if (owner, numbers) == (1, [1]):
+                return ""  # what ffmpeg writes into every file it makes
             if len(numbers) == 1:
                 return f"{owner}.{numbers[0]}"
             if numbers:

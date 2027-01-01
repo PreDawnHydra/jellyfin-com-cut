@@ -8,8 +8,11 @@ Finds the commercials in TV recordings and lets [Jellyfin](https://jellyfin.org)
   are listed for you but not skipped.
 - **You have the last word.** On the review page you see the pictures on both sides of each cut and can
   move, remove or add breaks. A correction is never overwritten, and other recordings learn from it.
-- **It learns.** The station logo, the look of each show and the adverts it has heard before are all
-  picked up from your recordings. There are no per-channel settings files.
+- **It learns.** The station logo, the look of each show, how adverts are captioned, new advert lengths
+  and the adverts it has heard before are all picked up from your recordings. There are no per-channel
+  settings files.
+- **It tells you when something changes.** If a channel suddenly has far fewer breaks than usual, or its
+  logo can no longer be found, the review page says so.
 - **It copes with bad reception.** Breaks stay in the right place after a loss of signal.
 - **It stays out of the way.** The analysis runs in its own container, at low priority, one recording at
   a time. If it stops, Jellyfin carries on and keeps the markers it has.
@@ -88,6 +91,28 @@ comcut cut recording.ts -o copy.ts
 writes a **copy** without them. It does not re-encode, so each part starts at the nearest keyframe, up to
 about half a second off. An existing file is never overwritten.
 
+## Updating
+
+Every recording you correct becomes an exam question. Before you switch to a new version, let it take
+the exam. This changes nothing, and fails if the new version does worse on your own recordings:
+
+```bash
+git pull && docker compose build && docker compose run --rm comcut exam
+```
+
+Then start it. Recordings are judged again from their stored measurements, or decoded again if the
+new version measures something new. Your corrections stay as they are.
+
+```bash
+docker compose up -d
+```
+
+If you skip the exam, the review page still tells you when an update did worse.
+
+The plugin is tried every week against the current and the unreleased Jellyfin
+([workflow](.github/workflows/jellyfin.yml)), so a Jellyfin update that breaks it should not come as a
+surprise.
+
 ## Accuracy
 
 Measured against breaks marked by eye, in seconds. "Skipped" is programme that would have been skipped
@@ -122,8 +147,12 @@ Read this with care:
 
 - Only tested on over-the-air recordings from the United States.
 - Adverts without a logo change, black frames or silence around them can be missed.
-- Without a station logo, a break can end some seconds too late.
-- Closed captions are not used yet.
+- Without a station logo, a break can end some seconds too late, and more breaks are left as doubtful.
+  A scene next to a break can be lost if it is exactly as long as an advert and has a clear pause on
+  both sides.
+- Breaks that shrink to a single advert are often missed.
+- Captions are only read from transport streams (`.ts`), not from other containers.
+- The new broadcast standard (ATSC 3) can only be judged by its picture: ffmpeg does not decode its sound.
 - When a station hides its logo during the first scene of a programme, that scene can be taken for part
   of the break. Setting the padding correctly prevents most of this.
 
