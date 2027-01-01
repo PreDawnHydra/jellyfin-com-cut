@@ -3,6 +3,11 @@
 import { day, el, fillIn, icon, length, store } from "./kit.js";
 
 const ORDER = ["Shows", "Movies", "Sports", "News", "Kids", "Other"];
+const grouped = (list, key) => {
+  const groups = new Map();
+  for (const item of list) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  return groups;
+};
 const two = (n) => String(n).padStart(2, "0");
 
 export function stateOf(r) {
@@ -137,8 +142,8 @@ export class Library {
         out.push(el("section", {}, !at.category && el("h2", {}, category), here.sort(this.sort === "name" ? (a, b) => a.show.localeCompare(b.show) : recent).map((r) => this.row(r))));
         continue;
       }
-      for (const [show, rows] of sorted([...Map.groupBy(here, (r) => r.show)])) {
-        const seasons = [...Map.groupBy(rows, (r) => r.season)].sort((a, b) => (b[0] ?? -1) - (a[0] ?? -1));
+      for (const [show, rows] of sorted([...grouped(here, (r) => r.show)])) {
+        const seasons = [...grouped(rows, (r) => r.season)].sort((a, b) => (b[0] ?? -1) - (a[0] ?? -1));
         out.push(el("section", {}, !at.show && el("h2", {}, el("a", { href: this.address({ category: "Shows", show, status: at.status }) }, show)),
           ...seasons.flatMap(([season, list]) => [season !== null && el("h3", {}, season ? `Season ${season}` : "Specials"),
             ...list.sort((a, b) => (this.sort === "name" ? (a.episode ?? 0) - (b.episode ?? 0) : (b.episode ?? 0) - (a.episode ?? 0) || recent(a, b))).map((r) => this.row(r))])));
@@ -150,7 +155,7 @@ export class Library {
   row(r) {
     const done = r.status === "done" || r.corrected;
     return el("a", { class: "row", href: `#/recording/${r.id}` }, this.picture(r),
-      el("span", { class: "name" }, el("b", {}, nameOf(r)), el("small", {}, [codeOf(r), el("span", { class: "narrow" }, [r.duration && length(r.duration), day(r.recorded)].filter(Boolean).join(" · "))])),
+      el("span", { class: "name" }, el("b", {}, nameOf(r)), el("small", {}, [codeOf(r), el("span", { class: "narrow" }, [r.duration && length(r.duration), nameOf(r) !== day(r.recorded) && day(r.recorded)].filter(Boolean).join(" · "))])),
       el("span", { class: "number" }, done && !r.edited ? String(r.breaks) : "–"), bar(r),
       el("span", { class: "number" }, done && !r.edited ? length(r.seconds) : "–"),
       el("span", { class: "number" }, r.duration ? length(r.duration) : "–"), el("span", { class: "date" }, day(r.recorded)), chip(r));

@@ -12,6 +12,7 @@ export class Player extends EventTarget {
     super();
     this.video = video;
     this.skips = [];
+    this.holes = []; // stretches without pictures, such as lost signal: [start, end, whether the start is exact]
     this.skipping = true;
     this.turn = 0;
     this.origin = 0; // where playback was last put by hand: a break is only skipped when played into
@@ -28,6 +29,7 @@ export class Player extends EventTarget {
     this.id = id;
     this.duration = duration;
     this.origin = this.want = 0;
+    this.holes = [];
     const source = new Source();
     this.source = source;
     this.url = URL.createObjectURL(source);
@@ -69,14 +71,16 @@ export class Player extends EventTarget {
 
   loadedTo(t) { return this.ranges().find(([a, b]) => t >= a - 0.1 && t < b)?.[1] ?? t; }
 
-  /** Seconds that will play from `t` on without loading more, breaks left out. */
+  /** What playback passes over on its way from `t`: breaks it runs into, and stretches without pictures. */
+  jumps(t) { return [...this.holes, ...(this.skipping ? this.skips.filter(([a]) => a > t + 0.1) : [])]; }
+
+  /** Seconds that will play from `t` on without loading more. */
   ahead(t) {
     let sum = 0;
     for (const [a, b] of this.ranges()) {
       if (b <= t) continue;
-      if (a > t + 0.1) { // a hole, which is fine where a break is
-        const skip = this.skipping && this.skips.find(([s, e]) => s > this.origin && Math.abs(s - t) < 0.5 && Math.abs(e - a) < 0.5);
-        if (!skip) break;
+      if (a > t + 0.1) { // fine if playback jumps from there to here
+        if (!this.jumps(this.origin).some(([from, to]) => Math.abs(from - t) < 0.5 && Math.abs(to - a) < 0.5)) break;
         t = a;
       }
       sum += b - t;
@@ -116,8 +120,10 @@ export class Player extends EventTarget {
   }
 
   async play() {
-    if (this.time >= this.duration - 0.3) this.seek(0);
-    if (!this.loading) this.load(this.time);
+    const last = this.holes.find(([, b, exact]) => exact && b > this.duration - 0.5)?.[0] ?? this.duration;
+    if (this.time >= last - 0.3) this.seek(0);
+    const t = this.origin = this.time; // inside a break, pressing play plays the break
+    if (!this.loading || this.skips.some(([a, b]) => t >= a - 0.1 && t < b)) this.load(t);
     try { await this.video.play(); } catch { /* paused again before it started */ }
   }
 
@@ -125,9 +131,13 @@ export class Player extends EventTarget {
 
   tick() {
     if (!this.source || this.source.readyState === "closed") return;
-    const t = this.time;
-    if (!this.video.paused && !this.video.seeking) {
-      const skip = this.skipping && this.skips.find(([a, b]) => a > this.origin + 0.05 && t >= a - 0.08 && t < b);
+    const t = this.time, hole = this.holes.find(([a, b]) => t >= a - 0.08 && t < b);
+    if (hole && hole[1] > this.duration - 0.5) { // the pictures end before the recording does
+      this.pause();
+      if (!this.covered(t)) this.move(Math.max(0, hole[0] - (hole[2] ? 0.1 : 2)));
+    } else if (hole && !this.covered(hole[1] - 0.1)) this.move(hole[1] + 0.01);
+    else if (!this.video.paused && !this.video.seeking) {
+      const skip = this.skipping && this.skips.find(([a, b]) => a > this.origin + 0.1 && t >= a - 0.08 && t < b);
       if (skip) {
         if (skip[1] >= this.duration - 0.5) this.pause();
         else { this.origin = skip[1]; this.move(skip[1]); }
@@ -181,16 +191,13 @@ export class Player extends EventTarget {
     while (current() && at < this.duration - 0.1) {
       const loaded = this.loadedTo(at);
       if (loaded - at > 0.2) { at = loaded; continue; }
-      const skips = this.skipping ? this.skips.filter(([a]) => a > from + 0.05) : [];
-      const inside = skips.find(([a, b]) => at >= a - 0.25 && at < b - 0.05);
+      const jumps = this.jumps(from), inside = jumps.find(([a, b]) => at >= a - 0.25 && at < b - 0.05);
       if (inside) { at = inside[1]; continue; }
       if (this.ahead(this.time) > (this.video.paused ? AHEAD_PAUSED : AHEAD)) { await sleep(300); continue; }
-      const to = Math.min(...skips.map(([a]) => a).filter((a) => a > at), this.duration);
+      const to = Math.min(...this.skips.map(([a]) => a).filter((a) => this.skipping && a > at), this.duration);
       const whole = await this.fetch(current, at, to);
       if (!current()) return;
-      const end = this.loadedTo(at + 0.05);
-      if (whole && end >= to - 1) at = to;
-      else if (end > at + 0.3) at = end;
+      if (whole) at = to;
       else if (++misses > 2) throw new Error("Playback failed");
       else await sleep(600);
     }
@@ -199,6 +206,18 @@ export class Player extends EventTarget {
   /** Load one stretch. Returns whether it arrived completely. */
   async fetch(current, at, to) {
     const request = this.request = new AbortController();
+    const known = this.ranges().map(([a]) => a);
+    let edge = at;
+    const follow = () => { // what arrives is in order, so where it leaves something out there is nothing
+      for (;;) {
+        const end = this.loadedTo(edge);
+        if (end > edge + 0.01) { edge = end; continue; }
+        const next = this.ranges().find(([a]) => a > edge && !known.some((k) => Math.abs(k - a) < 0.01));
+        if (!next) return;
+        if (next[0] > edge + 0.1) this.holes.push([edge, next[0], true]);
+        edge = next[1];
+      }
+    };
     try {
       const reply = await fetch(`api/recordings/${this.id}/video?t=${at.toFixed(3)}&to=${to.toFixed(3)}`, { signal: request.signal });
       if (!reply.ok) return false;
@@ -207,8 +226,12 @@ export class Player extends EventTarget {
       for (;;) {
         const { done, value } = await reader.read();
         if (!current()) return false;
-        if (done) return true;
+        if (done) {
+          if (edge < to - 0.3) this.holes.push([edge, to, edge > at]);
+          return true;
+        }
         await this.append(value);
+        follow();
         while (current() && this.ahead(this.time) > (this.video.paused ? AHEAD_PAUSED : AHEAD)) await sleep(300);
         const old = this.time - BEHIND;
         if (this.ranges()[0]?.[0] < old - 30) await this.change((b) => b.remove(0, old));

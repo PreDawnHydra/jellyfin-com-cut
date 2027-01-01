@@ -63,7 +63,8 @@ def address(container: str, port: int) -> str:
 def record(scanner: str, *options: str) -> None:
     """Make up a recording under /media."""
     docker("run", "--rm", *options, "--entrypoint", "sh", scanner, "-c",
-           f"mkdir -p '{SHOW.rpartition('/')[0]}' && ffmpeg -v error -f lavfi -i testsrc2=s=320x180:r=30000/1001 -f lavfi -i sine=300 -t 240 "
+           f"mkdir -p '{SHOW.rpartition('/')[0]}' && ffmpeg -v error -f lavfi -i \"testsrc2=s=320x180:r=30000/1001,eq=brightness='0.3*sin(t*1.7)*sin(t*0.31)':eval=frame\" "
+           "-f lavfi -i \"sine=300,volume='0.5+0.5*sin(t*2.3)*sin(t*0.7)':eval=frame\" -t 240 "
            f"-c:v mpeg2video -g 15 -b:v 800k -c:a ac3 '{SHOW}' && chmod -R a+rX /media/Recordings && touch -d '1 hour ago' '{SHOW}'")
 
 
@@ -74,7 +75,7 @@ def by_hand(image: str, scanner: str, plugin: str) -> str:
     docker("volume", "create", media)
     record(scanner, "--user", "0", "-v", f"{media}:/media")
     docker("run", "-d", "--name", cutter, "--network", NAME, "--network-alias", "comcut", "-p", "127.0.0.1::8099", "--user", "0",
-           "-e", "COMCUT_SETTLE=0", "-v", f"{media}:/media:ro", "-e", "COMCUT_RECORDINGS=/media/Recordings", scanner)
+           "-e", "COMCUT_SETTLE=0", "-v", f"{media}:/media", "-e", "COMCUT_RECORDINGS=/media/Recordings", scanner)
     docker("create", "--name", server, "--network", NAME, "-p", "127.0.0.1::8096", "-v", f"{media}:/media:ro", image)
     docker("cp", plugin, f"{server}:/tmp/plugin.dll")
     docker("start", server)
@@ -192,6 +193,22 @@ def check(image: str, scanner: str | None, plugin: str | None, catalog: str | No
     print("A correction arrives as well")
     wait("the padding set in Jellyfin", 90, lambda: call(comcut, "GET", "/api/status")["padding"] == {"pre": 60, "post": 180, "by_hand": False})
     print("The scanner knows the padding")
+
+    delete = lambda: call(comcut, "POST", f"/api/recordings/{row['id']}/delete-breaks", {"breaks": [[70, 100]]}, {"X-ComCut": "1"})
+    if catalog:  # the sample compose file lets the scanner read only
+        try:
+            delete()
+            raise RuntimeError("the scanner changed a file it may only read")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409 or "read-only" not in exc.read().decode():
+                raise
+        print("The recordings are safe from changes")
+        return
+    delete()
+    wait("the deletion", 120, lambda: (r := call(comcut, "GET", f"/api/recordings/{row['id']}"))["edited"] and not r["edit"])
+    wait("the end of the markers", 180, lambda: segments() == [] or None)
+    wait("the new length", 120, lambda: 205 < ask("GET", f"/Items/{item['Id']}?fields=MediaSources")["RunTimeTicks"] / 1e7 < 213)
+    print("Deleted breaks are gone from Jellyfin, too")
 
 
 def main() -> None:

@@ -34,6 +34,7 @@ class Service(threading.Thread):
         self.wanted_films: list[int] = []  # filmstrips someone is waiting for
         self.no_film: set[str] = set()
         self.edits: dict[int, dict] = {}  # recordings to delete breaks from, and how that is going
+        self.approved: dict[int, str] = {}  # the breaks as they were when deleting them was confirmed
         self.second_look: set[int] = set()  # recordings to judge again after someone's correction
         self.told: set[str] = set()  # notices that are in the log already
         self.stopping = False
@@ -160,6 +161,7 @@ class Service(threading.Thread):
 
     def request_edit(self, row) -> None:
         self.edits[row["id"]] = {"state": "queued"}
+        self.approved[row["id"]] = row["corrected"]
         self.wake.set()
 
     def next_edit(self) -> int | None:
@@ -176,6 +178,8 @@ class Service(threading.Thread):
             file = self.folder / row["path"]
             if reason := export.obstacle(self.folder, row["path"]):
                 raise export.EditError(reason)
+            if row["corrected"] is None or row["corrected"] != self.approved.pop(rid, None):
+                raise export.EditError("The breaks have changed since deletion was confirmed.")
             before = file.stat()
             if before.st_size != row["size"] or abs(before.st_mtime - row["mtime"]) > 2:
                 raise export.EditError("The file has changed since it was analyzed.")
@@ -184,7 +188,7 @@ class Service(threading.Thread):
             try:
                 known = features.Features.load(self.library.features_file(rid))
             except (OSError, ValueError, KeyError):
-                raise export.EditError("Analysis data is missing. Reanalyze the recording first.") from None
+                raise export.EditError("Analysis data is missing. Analyze the recording again first.") from None
             breaks = self.library.published(row)
             state["state"] = "writing"
             draft = file.with_name(f".comcut-{rid}{file.suffix}")

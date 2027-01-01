@@ -131,6 +131,8 @@ def obstacle(folder: Path, path: str) -> str | None:
         return "The recordings folder is read-only."
     if file.suffix.lower() not in EDITABLE:
         return f"{file.suffix} files cannot be edited."
+    if file.is_symlink():
+        return "Symbolic links cannot be edited."
     return None
 
 
@@ -148,26 +150,33 @@ def same_content(before: Features, after: Features, parts: list[tuple[float, flo
     rate = before.rate
     old_sound = np.maximum(np.nan_to_num(before.level.astype(np.float32), nan=-90), -70)
     new_sound = np.maximum(np.nan_to_num(after.level.astype(np.float32), nan=-90), -70)
-    checked = 0
+    clock = lambda t: f"{int(t) // 3600}:{int(t) // 60 % 60:02}:{int(t) % 60:02}"
+    compared = False
     at = lag = 0.0  # lag: how much later things come than they should, a few frames more at every join
     for a, b in parts:
         size = min(20.0, b - a - 0.5)
+        checked = 0
         for offset in sorted({0.25, max((b - a - size) / 2, 0.25), max(b - a - size - 0.25, 0.25)}):
             x = before.luma[int((a + offset) * rate) : int((a + offset + size) * rate)].astype(np.float32)
-            if len(x) < rate or x.std() < 1:
-                continue  # a still picture fits anywhere
-            fit, shift = _best_fit(x, after.luma, (at + offset + lag) * rate, rate)
-            if fit < 0.95:
-                return f"The picture differs near {a + offset:.0f} s."
-            lag += shift / rate
             s = old_sound[int((a + offset) * LEVEL_RATE) : int((a + offset + size) * LEVEL_RATE)]
-            if s.std() >= 1:
-                fit, _ = _best_fit(s, new_sound, (at + offset + lag) * LEVEL_RATE, 0.15 * LEVEL_RATE)
+            slack = 1.0
+            if len(x) >= rate and x.std() >= 1:  # a still picture would fit anywhere
+                fit, shift = _best_fit(x, after.luma, (at + offset + lag) * rate, rate)
+                if fit < 0.95:
+                    return f"The picture differs at {clock(a + offset)}."
+                lag += shift / rate
+                slack = 0.15
+                checked += 1
+            if len(s) >= LEVEL_RATE and s.std() >= 1:
+                fit, _ = _best_fit(s, new_sound, (at + offset + lag) * LEVEL_RATE, slack * LEVEL_RATE)
                 if fit < 0.9:
-                    return f"The sound differs near {a + offset:.0f} s."
-            checked += 1
+                    return f"The sound differs at {clock(a + offset)}."
+                checked += 1
+        if not checked and b - a > 20:
+            return f"Nothing to compare between {clock(a)} and {clock(b)}."
+        compared |= checked > 0
         at += b - a
-    return None if checked else "There was too little to compare."
+    return None if compared else "Nothing to compare."
 
 
 def _best_fit(piece: np.ndarray, whole: np.ndarray, start: float, slack: float) -> tuple[float, int]:

@@ -137,7 +137,7 @@ export class Editor {
     this.line.addEventListener("grab", () => { this.before = JSON.stringify(this.breaks); });
     this.line.addEventListener("edge", (e) => this.drag(e.detail));
     this.line.addEventListener("drop", (e) => this.drop(e.detail));
-    this.line.addEventListener("film", () => { if (!this.still.hidden) this.line.paint(this.still, this.position); });
+    this.line.addEventListener("film", () => { if (!this.player.covered(this.position)) this.still.hidden = !this.line.paint(this.still, this.position); });
     this.line.open(r);
     this.position = 0;
     this.draw();

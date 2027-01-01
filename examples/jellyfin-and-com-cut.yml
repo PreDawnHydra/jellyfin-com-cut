@@ -21,7 +21,8 @@ services:
       - "8099:8099"
     volumes:
       # CHANGE THIS: the folder Jellyfin records to. Set the same one in Jellyfin under Live TV,
-      # where this example would be /media/recordings. "ro" means read-only.
+      # where this example would be /media/recordings. "ro" means read-only: remove it
+      # only if you want to delete breaks from the recording files.
       - /path/to/media/recordings:/recordings:ro
       - comcut-data:/data
     cpus: 2

@@ -24,13 +24,13 @@ public sealed class StatusController(ScannerClient scanner, Recordings recording
             used = await scanner.Locate(token).ConfigureAwait(false);
             if (!Uri.TryCreate(used, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             {
-                return new Report(used, automatic, "that is not a web address");
+                return new Report(used, automatic, "Invalid URL");
             }
 
             var status = await scanner.GetStatus(used, token).ConfigureAwait(false);
             if (string.IsNullOrEmpty(status.Version))
             {
-                return new Report(used, automatic, "something answers there, but it is not Com-Cut");
+                return new Report(used, automatic, "Not a Com-Cut scanner");
             }
 
             var paths = (await scanner.GetChanges(0, token).ConfigureAwait(false)).Paths;
@@ -38,11 +38,11 @@ public sealed class StatusController(ScannerClient scanner, Recordings recording
         }
         catch (JsonException)
         {
-            return new Report(used, automatic, "something answers there, but it is not Com-Cut");
+            return new Report(used, automatic, "Not a Com-Cut scanner");
         }
         catch (Exception ex) when (ex is HttpRequestException or UriFormatException || (ex is OperationCanceledException && !token.IsCancellationRequested))
         {
-            return new Report(used, automatic, ex is OperationCanceledException ? "no answer" : ex.Message);
+            return new Report(used, automatic, ex is OperationCanceledException ? "Connection timed out" : "Connection failed");
         }
     }
 }

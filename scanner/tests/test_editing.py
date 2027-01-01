@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -131,7 +132,7 @@ def test_deleting_breaks(place):
     assert [f.id for f in library.facts()] == [old["id"]]
 
 
-@pytest.mark.parametrize("trouble", ["content", "space", "changed", "crash"])
+@pytest.mark.parametrize("trouble", ["content", "space", "changed", "crash", "breaks"])
 def test_the_original_stays_if_anything_is_wrong(place, monkeypatch, trouble):
     library, service, file, call = place
     rid = library.all()[0]["id"]
@@ -147,6 +148,8 @@ def test_the_original_stays_if_anything_is_wrong(place, monkeypatch, trouble):
     if trouble == "changed":
         with open(file, "ab") as handle:
             handle.write(b"\0" * 188)
+    if trouble == "breaks":
+        library.correct(rid, CUTS[:1])
     content = file.read_bytes()
     service.edit(rid)
     edit = call("")[1][0]["edit"]
@@ -168,7 +171,20 @@ def test_read_only_folders(place):
         assert call(f"/{rid}/delete-breaks", "POST", {"breaks": [[b["start"], b["end"]] for b in CUTS]})[0] == 409
     finally:
         file.parent.chmod(0o755)
-    assert export.obstacle(service.folder, "x.mkv")
+    (file.parent / "link.ts").symlink_to(file)
+    assert "links" in export.obstacle(service.folder, str((file.parent / "link.ts").relative_to(service.folder)))
+    (file.parent / "other.mkv").write_bytes(b"x")
+    assert ".mkv" in export.obstacle(service.folder, str((file.parent / "other.mkv").relative_to(service.folder)))
+
+
+def test_still_pictures_are_compared_by_sound(tape):
+    measured = features.extract(tape)
+    still, other = replace(measured, luma=np.full_like(measured.luma, 90)), replace(measured, luma=np.full_like(measured.luma, 90), level=measured.level[::-1].copy())
+    parts = [(0.0, measured.duration)]
+    assert export.same_content(still, still, parts) is None
+    assert "sound" in export.same_content(still, other, parts)
+    silent = replace(still, level=np.full_like(measured.level, -90))
+    assert "Nothing to compare" in export.same_content(silent, silent, parts)
 
 
 def test_leftovers_are_removed(place):

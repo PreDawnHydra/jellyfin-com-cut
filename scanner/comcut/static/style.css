@@ -134,7 +134,7 @@ body:not(.inside) #crumbs { visibility: hidden; }
 .rows h2, .rows h3 { padding: 0 10px 4px; }
 .rows h2 { font-size: 14px; }
 .rows h3 { color: var(--soft); font-weight: 400; margin-top: 4px; }
-.row { display: grid; grid-template-columns: 92px minmax(150px, 1.4fr) 46px minmax(90px, 1fr) 84px 62px 84px 132px; align-items: center; gap: 14px; padding: 5px 10px; border-radius: 8px; }
+.row { display: grid; grid-template-columns: 92px minmax(150px, 1.4fr) 46px minmax(90px, 1fr) 84px 62px 96px 132px; align-items: center; gap: 14px; padding: 5px 10px; border-radius: 8px; }
 a.row:hover { background: var(--hover); }
 a.row:focus-visible { outline-offset: -2px; }
 .row.head { padding-top: 10px; padding-bottom: 4px; color: var(--soft); font-size: 12px; }

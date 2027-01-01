@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "comcut"
 dynamic = ["version"]
-description = "Finds commercials in TV recordings without touching them"
+description = "Detects commercials in TV recordings"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
 dependencies = ["numpy>=1.26"]
